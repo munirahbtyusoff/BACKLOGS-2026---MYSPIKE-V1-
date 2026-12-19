@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard Backlogs 2026 - MySPIKE V1</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>">
+<style>
+/* ---------- tema (warna, saiz, jarak) ---------- */
+:root{
+  --font-anthropic-sans: system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --font-anthropic-serif: Georgia,"Times New Roman",serif;
+  --color-bg:#faf9f7; --color-panel:#ffffff; --color-fg:#1f1e1c; --color-fg-muted:#6b6862;
+  --color-border-line:#e3e0da; --color-ok:#15803d; --color-warn:#b45309; --color-bad:#b91c1c;
+  --cds-text-secondary:#6b6862; --cds-border:#e3e0da; --cds-surface-popover:#ffffff;
+  --cds-shadow-popover:0 4px 16px rgba(0,0,0,.12);
+  --cds-radius:8px; --cds-gap-xs:4px; --cds-gap-sm:8px; --cds-gap-md:14px; --cds-gap-lg:22px;
+  --cds-pad-sm:8px; --cds-pad-md:14px; --cds-pad-lg:20px;
+  --cds-font-size-caption:12.5px; --cds-font-size-body:14px; --cds-font-size-heading:18px; --cds-font-size-title:28px;
+  --cds-font-weight-medium:600;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark){:root{
+  --color-bg:#1c1b19; --color-panel:#262522; --color-fg:#eeece8; --color-fg-muted:#a29f98;
+  --color-border-line:#3a3834; --color-ok:#4ade80; --color-warn:#fbbf24; --color-bad:#f87171;
+  --cds-text-secondary:#a29f98; --cds-border:#3a3834; --cds-surface-popover:#2e2d2a;
+  --cds-shadow-popover:0 4px 16px rgba(0,0,0,.5);
+}}
+html,body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-anthropic-sans);font-size:var(--cds-font-size-body);line-height:1.45}
+.gh-wrap{max-width:1280px;margin:0 auto;padding:16px clamp(12px,3vw,32px) 48px}
+.gh-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin-bottom:12px}
+.gh-bar a{color:inherit}
+.gh-status.err{color:var(--color-bad);font-weight:600}
+.gh-bar button{font:inherit;padding:5px 12px;border-radius:999px;border:1px solid var(--color-border-line);background:var(--color-panel);color:var(--color-fg);cursor:pointer}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--color-border-line);vertical-align:top}
+th{font-weight:var(--cds-font-weight-medium);font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.dash-skeleton{color:transparent!important;background:linear-gradient(90deg,var(--color-border-line),var(--color-panel),var(--color-border-line));background-size:200% 100%;animation:ghsk 1.2s infinite;border-radius:6px}
+@keyframes ghsk{to{background-position:-200% 0}}
+[hidden]{display:none!important}
+svg text{fill:currentColor}
+@media print{.gh-bar{display:none}}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script>
+/* ============================================================
+   Lapisan data dashboard (ganti sistem dashboard Claude).
+   Membaca Google Sheet terus dari pelayar.
+   Untuk tukar sumber data, edit CONFIG di bawah sahaja.
+   ============================================================ */
+window.CONFIG = {
+  // ID Google Sheet (bahagian antara /d/ dan /edit dalam pautan Sheet)
+  sheetId: '1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU',
+  // Setiap set data = satu tab. gid = nombor selepas #gid= dalam pautan tab.
+  sources: {
+    s01:  {tab: '01 USER TEST V1',       gid: '771042155'},
+    s02:  {tab: '02 BELUM TERAMPIL',     gid: '480867050'},
+    s03:  {tab: '03 TERAMPIL MOHON PPL', gid: '1487280764'},
+    s04:  {tab: '04 PP BELUM NILAI',     gid: '116451650'},
+    s04b: {tab: '04B PP TERIMA TUGASAN', gid: '856848066'},
+    s05:  {tab: '05 SAH BAYAR',          gid: '642483131'},
+  },
+  maxCols: 35,    // A hingga AI
+  maxRows: 5000,
+  defaults: {sec: 'ringkasan', jadual: '02', cari: ''},
+  // Muat semula data secara automatik setiap N minit (0 = tidak)
+  autoRefreshMinutes: 0,
+};
+
+window.dash = (() => {
+  const C = window.CONFIG;
+  const loaders = {}, calcs = {}, draws = {}, listeners = [];
+  const src = {};              // id -> {status, data, columns, message}
+  let version = 0;             // naik setiap kali data/penapis berubah
+  const memo = {};             // calc id -> {v, result}
+  let params = Object.assign({}, C.defaults);
+  let lastLoaded = null;
+
+  const colors = ['#2563eb', '#0d9488', '#d97706', '#db2777', '#7c3aed', '#65a30d', '#dc2626', '#0891b2'];
+
+  const sheetUrl = (s) => `https://docs.google.com/spreadsheets/d/${C.sheetId}/edit#gid=${s.gid}`;
+  const urls = (s) => [
+    `https://docs.google.com/spreadsheets/d/${C.sheetId}/export?format=csv&gid=${s.gid}`,
+    `https://docs.google.com/spreadsheets/d/${C.sheetId}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(s.tab)}`,
+  ];
+
+  async function fetchCsv(s) {
+    let lastErr;
+    for (const u of urls(s)) {
+      try {
+        const r = await fetch(u, {cache: 'no-store'});
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const t = await r.text();
+        if (/^\s*<(!doctype|html)/i.test(t)) throw new Error('Sheet tidak dikongsi secara awam');
+        return t;
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('Gagal memuatkan');
+  }
+
+  async function load(id) {
+    const s = C.sources[id];
+    if (!s) { src[id] = {status: 'missing', data: [], message: 'Tiada sumber ' + id}; return; }
+    const prev = src[id];
+    src[id] = prev && prev.status === 'ok' ? Object.assign({}, prev, {refreshing: true}) : {status: 'loading', data: []};
+    bump();
+    try {
+      const text = await fetchCsv(s);
+      const values = d3.csvParseRows(text).slice(0, C.maxRows).map((r) => r.slice(0, C.maxCols));
+      while (values.length && values[0].length && values[0][values[0].length - 1] === '') values[0].pop();
+      const out = loaders[id] ? loaders[id].fn({answer: {values}}) : {columns: values[0], rows: values.slice(1)};
+      src[id] = {status: 'ok', data: out.rows || out, columns: out.columns || [], refreshing: false};
+      lastLoaded = new Date();
+    } catch (e) {
+      console.error(id, e);
+      src[id] = {status: 'error', data: [], message: String(e.message || e)};
+    }
+    bump();
+  }
+
+  function data(id) {
+    if (calcs[id]) return calcData(id);
+    if (!src[id]) load(id);
+    const d = src[id] || {status: 'loading', data: []};
+    return {status: d.status, data: d.data, columns: d.columns || [], message: d.message, refreshing: !!d.refreshing, truncated: false, meta: null};
+  }
+
+  function calcData(id) {
+    const m = memo[id];
+    if (m && m.v === version) return m.result;
+    const c = calcs[id];
+    const ins = c.inputs.map((i) => data(i));
+    let result;
+    const bad = ins.find((d) => d.status !== 'ok');
+    if (bad) result = {status: bad.status === 'loading' ? 'loading' : bad.status, data: null, message: bad.message};
+    else {
+      try {
+        const v = c.fn(...ins.map((d) => d.data));
+        result = {status: 'ok', data: v, columns: Array.isArray(v) && v[0] && typeof v[0] === 'object' ? Object.keys(v[0]) : []};
+      } catch (e) { console.error('calc', id, e); result = {status: 'error', data: null, message: String(e.message || e)}; }
+    }
+    result.refreshing = ins.some((d) => d.refreshing);
+    memo[id] = {v: version, result};
+    return result;
+  }
+
+  let pending = false;
+  function bump() { version++; schedule(); }
+  function schedule() {
+    if (pending) return; pending = true;
+    requestAnimationFrame(() => { pending = false; render(); });
+  }
+  function render() {
+    listeners.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
+    Object.entries(draws).forEach(([name, fn]) => {
+      document.querySelectorAll(`[data-draw="${CSS.escape(name)}"]`).forEach((el) => {
+        if (el.closest('[hidden]')) { el.__dirty = true; return; }   // lukis bila dipaparkan
+        try { fn(el); } catch (e) { console.error('draw', name, e); }
+        el.__dirty = false;
+      });
+    });
+    status();
+  }
+
+  function status() {
+    const el = document.getElementById('gh-status'); if (!el) return;
+    const all = Object.keys(C.sources).map((id) => src[id] || {status: 'loading'});
+    const err = all.find((d) => d.status === 'error');
+    const loading = all.some((d) => d.status === 'loading' || d.refreshing);
+    el.className = 'gh-status' + (err ? ' err' : '');
+    el.textContent = err
+      ? 'Data gagal dimuatkan: ' + err.message + '. Pastikan Google Sheet dikongsi "Anyone with the link – Viewer".'
+      : loading ? 'Memuatkan data dari Google Sheet…'
+      : 'Data dikemas kini ' + (lastLoaded ? lastLoaded.toLocaleString('ms-MY') : '');
+  }
+
+  let lastW = 0;
+  window.addEventListener('resize', () => {
+    const w = document.documentElement.clientWidth;
+    if (Math.abs(w - lastW) > 20) { lastW = w; clearTimeout(window.__rz); window.__rz = setTimeout(bump, 150); }
+  });
+
+  function readHash() {
+    const h = decodeURIComponent((location.hash || '').slice(1));
+    return h;
+  }
+
+  const api = {
+    colors,
+    loader(id, o) { loaders[id] = o; },
+    calc(id, o) { calcs[id] = o; },
+    draw(name, fn) { draws[name] = fn; schedule(); },
+    data,
+    onData(fn) { listeners.push(fn); try { fn(); } catch (e) { console.error(e); } },
+    refresh(id) { if (id) load(id); else Object.keys(C.sources).forEach(load); },
+    params() { return Object.assign({}, params); },
+    setParams(p) {
+      Object.entries(p).forEach(([k, v]) => { if (v == null) params[k] = C.defaults[k] != null ? C.defaults[k] : ''; else params[k] = v; });
+      bump();
+    },
+    resetParams() { params = Object.assign({}, C.defaults); bump(); },
+    setLink(name) { try { history.replaceState(null, '', '#' + name); } catch (e) {} },
+    sheetUrl,
+    _readHash: readHash,
+  };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    lastW = document.documentElement.clientWidth;
+    Object.keys(C.sources).forEach(load);
+    const b = document.getElementById('gh-refresh');
+    if (b) b.addEventListener('click', () => api.refresh());
+    if (C.autoRefreshMinutes > 0) setInterval(() => api.refresh(), C.autoRefreshMinutes * 60000);
+    schedule();
+  });
+  return api;
+})();
+
+</script>
+</head>
+<body>
+<div class="gh-wrap">
+<div class="gh-bar">
+  <span id="gh-status" class="gh-status">Memuatkan data dari Google Sheet…</span>
+  <span><a href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit" target="_blank" rel="noopener">Buka Google Sheet</a> · <button id="gh-refresh" type="button">Muat semula data</button></span>
+</div>
+<style>.bk{font-family:var(--font-anthropic-sans);color:var(--color-fg);display:flex;flex-direction:column;gap:var(--cds-gap-lg);--acc:var(--bk-c0);--ok:var(--color-ok);--warn:var(--color-warn);--bad:var(--color-bad)}
+.bk h1{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);margin:2px 0 4px}
+.bk h2{font-size:var(--cds-font-size-heading);font-weight:var(--cds-font-weight-medium);margin:2px 0 4px}
+.bk h3{font-size:var(--cds-font-size-caption);font-weight:var(--cds-font-weight-medium);letter-spacing:.05em;margin:0 0 var(--cds-gap-sm);color:var(--color-fg)}
+.bk h3.blok{margin:var(--cds-gap-sm) 0 0;padding:6px 10px;border-radius:var(--cds-radius);background:color-mix(in srgb,var(--acc) 14%,var(--color-bg));border-left:4px solid var(--acc)}
+.bk .sub{color:var(--color-fg-muted);font-size:var(--cds-font-size-caption);margin:0}
+.bk .eyebrow{display:inline-block;font-size:var(--cds-font-size-caption);letter-spacing:.08em;text-transform:uppercase;color:var(--acc);font-weight:var(--cds-font-weight-medium)}
+.bk .lede{margin:0;max-width:75ch;padding:10px 14px;border-radius:var(--cds-radius);background:color-mix(in srgb,var(--acc) 10%,var(--color-panel));border:1px solid color-mix(in srgb,var(--acc) 35%,var(--color-border-line))}
+.bk .lede b{color:var(--acc)}
+.bk-top,.sec-head{display:flex;flex-wrap:wrap;gap:var(--cds-gap-md);align-items:flex-end;justify-content:space-between}
+.hero,.sec-head{padding:var(--cds-pad-lg);border-radius:calc(var(--cds-radius)*1.5);border:1px solid color-mix(in srgb,var(--acc) 35%,var(--color-border-line));
+  background:linear-gradient(120deg,color-mix(in srgb,var(--acc) 22%,var(--color-panel)) 0%,color-mix(in srgb,var(--bk-c2) 10%,var(--color-panel)) 55%,var(--color-panel) 100%)}
+.hero{--acc:var(--bk-c0)}
+.bk-sec{display:flex;flex-direction:column;gap:var(--cds-gap-md)}
+.bk-sec[data-sec-panel="f01"]{--acc:var(--bk-c0)}
+.bk-sec[data-sec-panel="f02"]{--acc:var(--bk-c1)}
+.bk-sec[data-sec-panel="f03"]{--acc:var(--bk-c2)}
+.bk-sec[data-sec-panel="f04"]{--acc:var(--bk-c3)}
+.bk-sec[data-sec-panel="f04b"]{--acc:var(--bk-c5,var(--bk-c3))}
+.bk-sec[data-sec-panel="f05"]{--acc:var(--bk-c4,var(--bk-c0))}
+.bk-sec[data-sec-panel="data"]{--acc:var(--bk-c6,var(--bk-c0))}
+.bk-btn{display:inline-block;padding:7px 14px;border:1px solid var(--color-border-line);border-radius:999px;color:var(--color-fg);text-decoration:none;background:var(--color-panel);font:inherit;font-size:var(--cds-font-size-body);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,transform .15s}
+.bk-btn:hover{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 10%,var(--color-panel))}
+.bk-btn.ghost{background:transparent}
+.bk-btn[aria-pressed="true"]{background:var(--acc);color:#fff;border-color:var(--acc)}
+.tab-ringkasan,.tab-f01{--acc:var(--bk-c0)}.tab-f02{--acc:var(--bk-c1)}.tab-f03{--acc:var(--bk-c2)}.tab-f04{--acc:var(--bk-c3)}.tab-f04b{--acc:var(--bk-c5,var(--bk-c3))}.tab-f05{--acc:var(--bk-c4,var(--bk-c0))}.tab-data{--acc:var(--bk-c6,var(--bk-c0))}
+.bk-tabs{display:flex;flex-wrap:wrap;gap:var(--cds-gap-xs)}
+.bk-tabs.main{position:sticky;top:0;z-index:4;background:color-mix(in srgb,var(--color-bg) 92%,transparent);backdrop-filter:blur(6px);padding:var(--cds-gap-xs) 0;border-bottom:1px solid var(--color-border-line)}
+.bk-row{display:flex;flex-wrap:wrap;gap:var(--cds-gap-sm);align-items:center}
+.bk-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:var(--cds-gap-md)}
+.bk-kpis.three{grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}
+.kpi{--t:var(--acc);position:relative;overflow:hidden;background:linear-gradient(160deg,color-mix(in srgb,var(--t) 16%,var(--color-panel)) 0%,var(--color-panel) 70%);
+  border:1px solid color-mix(in srgb,var(--t) 40%,var(--color-border-line));border-top:4px solid var(--t);border-radius:var(--cds-radius);padding:var(--cds-pad-lg);display:flex;flex-direction:column;gap:4px;min-width:0;transition:transform .15s,box-shadow .15s}
+.kpi:hover{transform:translateY(-2px);box-shadow:0 6px 18px color-mix(in srgb,var(--t) 25%,transparent)}
+.kpi.tone-ok{--t:var(--ok)}.kpi.tone-warn{--t:var(--warn)}.kpi.tone-bad{--t:var(--bad)}
+.kpi.total{--t:var(--acc);background:linear-gradient(160deg,color-mix(in srgb,var(--acc) 30%,var(--color-panel)) 0%,color-mix(in srgb,var(--acc) 8%,var(--color-panel)) 100%)}
+.kpi.stage{cursor:pointer}
+.kpi.stage-01{--t:var(--bk-c0)}.kpi.stage-02{--t:var(--bk-c1)}.kpi.stage-03{--t:var(--bk-c2)}.kpi.stage-04{--t:var(--bk-c3)}.kpi.stage-04B{--t:var(--bk-c5,var(--bk-c3))}.kpi.stage-05{--t:var(--bk-c4,var(--bk-c0))}
+.kpi .lbl{font-size:var(--cds-font-size-caption);color:var(--t);letter-spacing:.05em;font-weight:var(--cds-font-weight-medium)}
+.kpi .name{font-weight:var(--cds-font-weight-medium)}
+.kpi .big{font-family:var(--font-anthropic-serif);font-weight:400;font-size:calc(var(--cds-font-size-title)*1.15);font-variant-numeric:tabular-nums;line-height:1.1;color:var(--t)}
+.kpi .meter{height:6px;border-radius:999px;background:color-mix(in srgb,var(--t) 15%,transparent);overflow:hidden;margin:2px 0}
+.kpi .meter .fill{height:100%;width:0;border-radius:999px;background:var(--t);transition:width .8s cubic-bezier(.2,.8,.2,1)}
+.kpi .nota{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);font-variant-numeric:tabular-nums}
+.kpi .tindakan{font-size:var(--cds-font-size-caption);color:var(--color-fg);border-top:1px dashed color-mix(in srgb,var(--t) 45%,var(--color-border-line));padding-top:6px;margin-top:4px;line-height:1.4}
+.kpi .go{font-size:var(--cds-font-size-caption);color:var(--t);font-weight:var(--cds-font-weight-medium);margin-top:2px}
+.bk-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:var(--cds-gap-md);align-items:start}
+.rkcard{background:var(--color-panel);border:1px solid var(--color-border-line);border-top:3px solid var(--acc);border-radius:var(--cds-radius);padding:var(--cds-pad-md);min-width:0;transition:box-shadow .15s}
+.rkcard:hover{box-shadow:0 4px 16px color-mix(in srgb,var(--acc) 18%,transparent)}
+.rkcard h3{color:var(--acc)}
+.rkcard .hint{margin:6px 0 0;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.tw{overflow:auto}
+.tw.tall{max-height:560px;border:1px solid var(--color-border-line);border-radius:var(--cds-radius)}
+.bk table.rk{border-collapse:collapse;width:100%;font-size:var(--cds-font-size-caption)}
+.bk table.rk th,.bk table.rk td{padding:6px 8px;border-bottom:1px solid var(--color-border-line);text-align:left;vertical-align:middle}
+.bk table.rk th{font-weight:var(--cds-font-weight-medium);color:var(--color-fg);background:color-mix(in srgb,var(--acc) 12%,var(--color-panel));position:sticky;top:0;z-index:1}
+.bk table.rk tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--acc) 3%,transparent)}
+.bk table.rk tbody tr:hover td{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.bk table.rk tr.top td:first-child{font-weight:var(--cds-font-weight-medium)}
+.bk table.rk tr.clk{cursor:pointer}
+.bk table.rk tr.clk:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.bk table.rk .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bk table.rk td.zero{color:var(--color-fg-muted);opacity:.6}
+.bk table.rk tr.total td{font-weight:var(--cds-font-weight-medium);border-top:2px solid var(--acc);background:color-mix(in srgb,var(--acc) 10%,transparent)}
+.bk table.rk .barcell{width:32%;min-width:80px}
+.bk table.rk .bar{height:12px;border-radius:999px;background:linear-gradient(90deg,color-mix(in srgb,var(--acc) 55%,transparent),var(--acc));transition:width .8s cubic-bezier(.2,.8,.2,1)}
+.bk table.rk tr.top .bar{box-shadow:0 0 0 2px color-mix(in srgb,var(--acc) 25%,transparent)}
+.bk table.rk td.muted{color:var(--color-fg-muted)}
+.bk table.mx th{white-space:normal;min-width:60px}
+.donut{margin-bottom:var(--cds-gap-sm)}
+.donut-wrap{display:flex;gap:var(--cds-gap-md);align-items:center;flex-wrap:wrap}
+.donut svg{flex:none}
+.donut path{cursor:pointer;transition:opacity .15s}
+.donut .donut-num{font-family:var(--font-anthropic-serif);font-size:20px;fill:var(--color-fg);font-variant-numeric:tabular-nums}
+.donut .donut-lbl{font-size:10px;fill:var(--cds-text-secondary)}
+.donut-legend{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:var(--cds-font-size-caption);flex:1;min-width:160px}
+.donut-legend li{display:flex;align-items:center;gap:6px;cursor:default;transition:opacity .15s}
+.donut-legend li.dim{opacity:.4}
+.donut-legend .sw{width:10px;height:10px;border-radius:3px;flex:none}
+.donut-legend .nm{flex:1}
+.donut-legend .v{font-variant-numeric:tabular-nums;color:var(--color-fg-muted)}
+.colchart{position:relative;margin-bottom:var(--cds-gap-sm)}
+.colchart svg{display:block;width:100%}
+.colchart rect.c{cursor:pointer;transition:opacity .15s}
+.colchart rect.c:hover{opacity:.8}
+.colchart text{font-size:var(--cds-font-size-caption);fill:var(--cds-text-secondary)}
+.colchart text.val{fill:var(--color-fg);font-variant-numeric:tabular-nums}
+.bk-chart{min-height:220px;position:relative}
+.bk-chart svg{display:block;width:100%}
+.bk-chart text{font-size:var(--cds-font-size-caption);fill:var(--cds-text-secondary)}
+.bk-chart .val{fill:var(--color-fg);font-variant-numeric:tabular-nums}
+.bk-legend{display:flex;flex-wrap:wrap;gap:var(--cds-gap-sm);font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin-bottom:var(--cds-gap-xs)}
+.bk-legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px;background:var(--sw)}
+.bk-tip{position:absolute;pointer-events:none;background:var(--cds-surface-popover);border:1px solid var(--cds-border);box-shadow:var(--cds-shadow-popover);border-radius:var(--cds-radius);padding:6px 8px;font-size:var(--cds-font-size-caption);white-space:nowrap;z-index:5}
+.bk input.bk-search{padding:8px 14px;border:1px solid var(--color-border-line);border-radius:999px;background:var(--color-bg);color:var(--color-fg);min-width:260px;font:inherit}
+.bk input.bk-search:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 25%,transparent)}
+.perhatian{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:var(--cds-font-size-body)}
+.perhatian li{display:flex;gap:10px;align-items:baseline}
+.perhatian .lvl{font-size:var(--cds-font-size-caption);font-weight:var(--cds-font-weight-medium);padding:2px 8px;border-radius:999px;min-width:84px;text-align:center;color:#fff}
+.lvl-kritikal{background:var(--bad)}.lvl-tinggi{background:var(--warn)}.lvl-sederhana{background:var(--bk-c1)}.lvl-pantau{background:var(--color-fg-muted)}
+.bk details summary{cursor:pointer;color:var(--color-fg-muted);font-size:var(--cds-font-size-caption)}
+@media (prefers-reduced-motion: reduce){.kpi,.kpi .meter .fill,.bk table.rk .bar{transition:none}}
+@media print{.bk-tabs.main,.bk-search,#kosong-cari{display:none}.bk-sec{break-before:page}}
+
+.bk table.rk tr.subset td{font-style:italic;color:var(--color-fg-muted)}
+#mx-ringkasan-peringkat{--acc:var(--bk-c0)}
+#mx-ringkasan-peringkat table td:first-child{white-space:nowrap;font-weight:var(--cds-font-weight-medium)}
+.bk-pair.split{grid-template-columns:minmax(0,1fr)}
+@media (min-width:760px){.bk-pair.split{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.bk-pair.split .rkcard{height:100%}
+.bk-pair.split #mx-ringkasan-peringkat table th{font-size:var(--cds-font-size-caption)}
+.bk details.butiran{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-sm) var(--cds-pad-md)}
+.bk details.butiran[open] summary{margin-bottom:var(--cds-gap-sm)}
+.bk details.butiran summary{font-size:var(--cds-font-size-body);color:var(--color-fg);font-weight:var(--cds-font-weight-medium)}
+.bk table.rk td.ok{color:var(--ok);font-weight:var(--cds-font-weight-medium)}
+.bk table.rk td.warn{color:var(--warn);font-weight:var(--cds-font-weight-medium)}
+</style>
+<div class="bk">
+<header class="bk-top hero" id="tajuk"><div><span class="eyebrow">Unit PPT · Jabatan Pembangunan Kemahiran</span><h1>Dashboard Backlogs 2026 – MySPIKE V1</h1><p class="sub">Paparan mengikut dashboard asal setiap fail · data live daripada Google Sheet tanpa data sensitif (dikemas kini 7.30 pagi &amp; 6 petang)</p></div><a class="bk-btn" href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit" target="_blank" rel="noopener">Buka Google Sheet ↗</a></header>
+<nav class="bk-tabs main" aria-label="Dashboard"><button class="bk-btn bk-sec-tab tab-ringkasan" type="button" data-sec="ringkasan" aria-pressed="true">Ringkasan</button><button class="bk-btn bk-sec-tab tab-f01" type="button" data-sec="f01" aria-pressed="false">01 User Testing</button><button class="bk-btn bk-sec-tab tab-f02" type="button" data-sec="f02" aria-pressed="false">02 PP Mohon PPL (Belum Terampil)</button><button class="bk-btn bk-sec-tab tab-f03" type="button" data-sec="f03" aria-pressed="false">03 PP Mohon PPL (Terampil)</button><button class="bk-btn bk-sec-tab tab-f04" type="button" data-sec="f04" aria-pressed="false">04 PP Mohon PPL (Belum Nilai)</button><button class="bk-btn bk-sec-tab tab-f04b" type="button" data-sec="f04b" aria-pressed="false">04B PP Mohon PPL (Terima Tugasan)</button><button class="bk-btn bk-sec-tab tab-f05" type="button" data-sec="f05" aria-pressed="false">05 Sah Bayar</button><button class="bk-btn bk-sec-tab tab-data" type="button" data-sec="data" aria-pressed="false">Data asal</button></nav>
+<section id="ringkasan" data-sec-panel="ringkasan" class="bk-sec"><p class="lede">Sebanyak <b data-draw="jumlah" data-source="jumlah_backlog">—</b> rekod berada dalam backlog lima peringkat flow (01–05); peringkat paling besar ialah <b data-draw="terbesar">—</b>.</p>
+<div class="bk-kpis"><div class="kpi total" id="kad-jumlah" data-embeddable><span class="lbl">JUMLAH BACKLOG</span><span class="name">01 + 02 + 03 + 04 + 05</span><span class="big dash-skeleton" data-draw="jumlah" data-source="jumlah_backlog">—</span><span class="nota">tidak termasuk 04B (subset 04)</span></div><div class="kpi stage stage-01" id="kad-01" data-embeddable role="button" tabindex="0" data-goto="f01"><span class="lbl">01</span><span class="name">ID Permohonan (User Testing)</span><span class="big dash-skeleton" data-draw="pk" data-kod="01" data-f="Jumlah" data-source="peringkat" data-field="Jumlah" data-where="Kod=01">—</span><span class="nota">Lantikan Khas <span data-draw="pk" data-kod="01" data-f="Lantikan Khas" data-source="peringkat" data-field="Lantikan Khas" data-where="Kod=01">—</span> · Biasa <span data-draw="pk" data-kod="01" data-f="Biasa JPK" data-source="peringkat" data-field="Biasa JPK" data-where="Kod=01">—</span> · Tiada saluran <span data-draw="pk" data-kod="01" data-f="Tiada Saluran" data-source="peringkat" data-field="Tiada Saluran" data-where="Kod=01">—</span></span><span class="go">Buka dashboard 01 →</span></div><div class="kpi stage stage-02" id="kad-02" data-embeddable role="button" tabindex="0" data-goto="f02"><span class="lbl">02</span><span class="name">PP Mohon PPL (Belum Terampil)</span><span class="big dash-skeleton" data-draw="pk" data-kod="02" data-f="Jumlah" data-source="peringkat" data-field="Jumlah" data-where="Kod=02">—</span><span class="nota">Lantikan Khas <span data-draw="pk" data-kod="02" data-f="Lantikan Khas" data-source="peringkat" data-field="Lantikan Khas" data-where="Kod=02">—</span> · Biasa <span data-draw="pk" data-kod="02" data-f="Biasa JPK" data-source="peringkat" data-field="Biasa JPK" data-where="Kod=02">—</span> · Tiada saluran <span data-draw="pk" data-kod="02" data-f="Tiada Saluran" data-source="peringkat" data-field="Tiada Saluran" data-where="Kod=02">—</span></span><span class="go">Buka dashboard 02 →</span></div><div class="kpi stage stage-03" id="kad-03" data-embeddable role="button" tabindex="0" data-goto="f03"><span class="lbl">03</span><span class="name">PP Mohon PPL (Terampil)</span><span class="big dash-skeleton" data-draw="pk" data-kod="03" data-f="Jumlah" data-source="peringkat" data-field="Jumlah" data-where="Kod=03">—</span><span class="nota">Lantikan Khas <span data-draw="pk" data-kod="03" data-f="Lantikan Khas" data-source="peringkat" data-field="Lantikan Khas" data-where="Kod=03">—</span> · Biasa <span data-draw="pk" data-kod="03" data-f="Biasa JPK" data-source="peringkat" data-field="Biasa JPK" data-where="Kod=03">—</span> · Tiada saluran <span data-draw="pk" data-kod="03" data-f="Tiada Saluran" data-source="peringkat" data-field="Tiada Saluran" data-where="Kod=03">—</span></span><span class="go">Buka dashboard 03 →</span></div><div class="kpi stage stage-04" id="kad-04" data-embeddable role="button" tabindex="0" data-goto="f04"><span class="lbl">04</span><span class="name">PP Mohon PPL (Belum Nilai)</span><span class="big dash-skeleton" data-draw="pk" data-kod="04" data-f="Jumlah" data-source="peringkat" data-field="Jumlah" data-where="Kod=04">—</span><span class="nota">Lantikan Khas <span data-draw="pk" data-kod="04" data-f="Lantikan Khas" data-source="peringkat" data-field="Lantikan Khas" data-where="Kod=04">—</span> · Biasa <span data-draw="pk" data-kod="04" data-f="Biasa JPK" data-source="peringkat" data-field="Biasa JPK" data-where="Kod=04">—</span> · Tiada saluran <span data-draw="pk" data-kod="04" data-f="Tiada Saluran" data-source="peringkat" data-field="Tiada Saluran" data-where="Kod=04">—</span></span><span class="go">Buka dashboard 04 →</span></div><div class="kpi stage stage-04B" id="kad-04B" data-embeddable role="button" tabindex="0" data-goto="f04b"><span class="lbl">04B · SUBSET 04</span><span class="name">PP Mohon PPL (Terima Tugasan)</span><span class="big dash-skeleton" data-draw="pk" data-kod="04B" data-f="Jumlah" data-source="peringkat" data-field="Jumlah" data-where="Kod=04B">—</span><span class="nota">Lantikan Khas <span data-draw="pk" data-kod="04B" data-f="Lantikan Khas" data-source="peringkat" data-field="Lantikan Khas" data-where="Kod=04B">—</span> · Biasa <span data-draw="pk" data-kod="04B" data-f="Biasa JPK" data-source="peringkat" data-field="Biasa JPK" data-where="Kod=04B">—</span> · Tiada saluran <span data-draw="pk" data-kod="04B" data-f="Tiada Saluran" data-source="peringkat" data-field="Tiada Saluran" data-where="Kod=04B">—</span></span><span class="go">Buka dashboard 04B →</span></div><div class="kpi stage stage-05" id="kad-05" data-embeddable role="button" tabindex="0" data-goto="f05"><span class="lbl">05</span><span class="name">Sah Bayar (V1)</span><span class="big dash-skeleton" data-draw="pk" data-kod="05" data-f="Jumlah" data-source="peringkat" data-field="Jumlah" data-where="Kod=05">—</span><span class="nota">Lantikan Khas <span data-draw="pk" data-kod="05" data-f="Lantikan Khas" data-source="peringkat" data-field="Lantikan Khas" data-where="Kod=05">—</span> · Biasa <span data-draw="pk" data-kod="05" data-f="Biasa JPK" data-source="peringkat" data-field="Biasa JPK" data-where="Kod=05">—</span> · Tiada saluran <span data-draw="pk" data-kod="05" data-f="Tiada Saluran" data-source="peringkat" data-field="Tiada Saluran" data-where="Kod=05">—</span></span><span class="go">Buka dashboard 05 →</span></div><div class="kpi tone-acc" id="kad-unik" data-embeddable><span class="lbl">ID PPT UNIK (01–05)</span><span class="name">Calon berbeza dalam backlog</span><span class="big dash-skeleton" data-draw="unik" data-f="ID PPT unik" data-source="id_unik" data-field="Bil" data-where="Perkara=ID%20PPT%20unik">—</span><span class="nota"><span data-draw="unik" data-f="ID dalam lebih satu peringkat" data-source="id_unik" data-field="Bil" data-where="Perkara=ID%20dalam%20lebih%20satu%20peringkat">—</span> ID muncul dalam lebih satu peringkat (01 &amp; 03/04)</span></div></div>
+<h3 class="blok">FAKTA UTAMA UNTUK PEMBENTANGAN</h3>
+<div class="bk-kpis three"><div class="kpi tone-acc" id="fakta-0"><span class="lbl">JUMLAH BACKLOG</span><span class="big dash-skeleton" data-draw="fakta" data-k="Jumlah backlog" data-f="Bil" data-source="fakta_utama" data-field="Bil" data-where="Fakta=Jumlah%20backlog">—</span><span class="nota"><b data-draw="fakta" data-k="Jumlah backlog" data-f="Peratus">—</b> <span data-draw="fakta" data-k="Jumlah backlog" data-f="Asas"></span></span></div><div class="kpi tone-bad" id="fakta-1"><span class="lbl">MENUNGGU LEBIH 4 TAHUN</span><span class="big dash-skeleton" data-draw="fakta" data-k="Menunggu lebih 4 tahun" data-f="Bil" data-source="fakta_utama" data-field="Bil" data-where="Fakta=Menunggu%20lebih%204%20tahun">—</span><span class="nota"><b data-draw="fakta" data-k="Menunggu lebih 4 tahun" data-f="Peratus">—</b> <span data-draw="fakta" data-k="Menunggu lebih 4 tahun" data-f="Asas"></span></span></div><div class="kpi tone-warn" id="fakta-2"><span class="lbl">BELUM TERAMPIL (02)</span><span class="big dash-skeleton" data-draw="fakta" data-k="Belum terampil (02)" data-f="Bil" data-source="fakta_utama" data-field="Bil" data-where="Fakta=Belum%20terampil%20%2802%29">—</span><span class="nota"><b data-draw="fakta" data-k="Belum terampil (02)" data-f="Peratus">—</b> <span data-draw="fakta" data-k="Belum terampil (02)" data-f="Asas"></span></span></div><div class="kpi tone-acc" id="fakta-3"><span class="lbl">MENUNGGU TINDAKAN PPL (03 + 04)</span><span class="big dash-skeleton" data-draw="fakta" data-k="Menunggu tindakan PPL (03 + 04)" data-f="Bil" data-source="fakta_utama" data-field="Bil" data-where="Fakta=Menunggu%20tindakan%20PPL%20%2803%20%2B%2004%29">—</span><span class="nota"><b data-draw="fakta" data-k="Menunggu tindakan PPL (03 + 04)" data-f="Peratus">—</b> <span data-draw="fakta" data-k="Menunggu tindakan PPL (03 + 04)" data-f="Asas"></span></span></div><div class="kpi tone-bad" id="fakta-4"><span class="lbl">PPL BELUM DITUGASKAN (03 + 04)</span><span class="big dash-skeleton" data-draw="fakta" data-k="PPL belum ditugaskan (03 + 04)" data-f="Bil" data-source="fakta_utama" data-field="Bil" data-where="Fakta=PPL%20belum%20ditugaskan%20%2803%20%2B%2004%29">—</span><span class="nota"><b data-draw="fakta" data-k="PPL belum ditugaskan (03 + 04)" data-f="Peratus">—</b> <span data-draw="fakta" data-k="PPL belum ditugaskan (03 + 04)" data-f="Asas"></span></span></div><div class="kpi tone-warn" id="fakta-5"><span class="lbl">BELUM JPP</span><span class="big dash-skeleton" data-draw="fakta" data-k="Belum JPP" data-f="Bil" data-source="fakta_utama" data-field="Bil" data-where="Fakta=Belum%20JPP">—</span><span class="nota"><b data-draw="fakta" data-k="Belum JPP" data-f="Peratus">—</b> <span data-draw="fakta" data-k="Belum JPP" data-f="Asas"></span></span></div></div>
+<div class="bk-pair split">
+<div class="rkcard" id="rk-peringkat_ringkas-3964860969" data-embeddable><h3>RINGKASAN BACKLOG MENGIKUT PERINGKAT (01–05)</h3><div class="donut" data-draw="donut" data-src="peringkat_ringkas" data-blok="RINGKASAN BACKLOG MENGIKUT PERINGKAT" data-source="peringkat_ringkas"></div><div class="tw"><table class="rk" data-source="peringkat_ringkas" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Peringkat</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th data-field="Selesai" class="num">Selesai</th><th data-field="Belum Selesai" class="num">Belum Selesai</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="peringkat_ringkas" data-blok="RINGKASAN BACKLOG MENGIKUT PERINGKAT" data-extra="Selesai,Belum Selesai"></tbody></table></div></div>
+<div class="rkcard" id="rk-flow_semua-840549006" data-embeddable><h3>ALIRAN PERMOHONAN (FLOW) – KESELURUHAN DATA 01–05</h3><div class="donut" data-draw="donut" data-src="flow_semua" data-blok="ALIRAN PERMOHONAN (FLOW) – KESELURUHAN" data-source="flow_semua"></div><div class="tw"><table class="rk" data-source="flow_semua" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Flow Permohonan</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th data-field="Selesai" class="num">Selesai</th><th data-field="Belum Selesai" class="num">Belum Selesai</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="flow_semua" data-blok="ALIRAN PERMOHONAN (FLOW) – KESELURUHAN" data-extra="Selesai,Belum Selesai"></tbody></table></div></div>
+</div>
+<details class="butiran" id="butiran-peringkat"><summary>Butiran penuh mengikut peringkat (saluran, belum bayar, PPL, umur, JPP)</summary>
+<div class="rkcard" id="mx-ringkasan-peringkat" data-embeddable><h3>RINGKASAN BACKLOG MENGIKUT PERINGKAT</h3><div class="tw"><table class="rk mx" data-source="ringkasan_peringkat" data-row-key="Peringkat"><thead><tr><th data-field="Peringkat">Peringkat</th><th data-field="Jumlah Rekod" class="num">Jumlah Rekod</th><th data-field="% Backlog" class="num">% Backlog</th><th data-field="Lantikan Khas" class="num">Lantikan Khas</th><th data-field="Biasa JPK" class="num">Biasa JPK</th><th data-field="Belum Bayar" class="num">Belum Bayar</th><th data-field="PPL Belum Ditugaskan" class="num">PPL Belum Ditugaskan</th><th data-field="Menunggu &gt; 4 Tahun" class="num">Menunggu &gt; 4 Tahun</th><th data-field="Umur Median (Tahun)" class="num">Umur Median (Tahun)</th><th data-field="Belum JPP" class="num">Belum JPP</th></tr></thead><tbody data-draw="mx" data-src="ringkasan_peringkat"></tbody></table></div></div>
+</details>
+<p class="sub">Umur dikira dari Tarikh Mohon hingga hari ini. Baris JUMLAH = 01 + 02 + 03 + 04 + 05; baris 04B ialah sebahagian daripada 04 dan tidak dicampur ke dalam jumlah. Fail 02 dan 05 tiada lajur Flow Permohonan dalam sumber, jadi rekodnya dilabel “Penilaian PP-PPT (Belum Terampil)” dan “Sah Bayaran”.</p>
+<div class="bk-pair"><div class="rkcard" id="carta-negeri" data-embeddable><h3>BACKLOG MENGIKUT NEGERI</h3><div class="bk-legend"><span style="--sw:var(--bk-c0)">01 User Test</span><span style="--sw:var(--bk-c1)">02 PP Mohon PPL (Belum Terampil)</span><span style="--sw:var(--bk-c2)">03 PP Mohon PPL (Terampil)</span><span style="--sw:var(--bk-c3)">04 PP Mohon PPL (Belum Nilai)</span><span style="--sw:var(--bk-c4)">05 Sah Bayar</span></div><div class="bk-chart" data-source="ikut_negeri" data-draw="c-negeri"></div></div><div class="rkcard" id="carta-tahun" data-embeddable><h3>UMUR BACKLOG: TAHUN PERMOHONAN</h3><div class="bk-legend"><span style="--sw:var(--bk-c0)">01 User Test</span><span style="--sw:var(--bk-c1)">02 PP Mohon PPL (Belum Terampil)</span><span style="--sw:var(--bk-c2)">03 PP Mohon PPL (Terampil)</span><span style="--sw:var(--bk-c3)">04 PP Mohon PPL (Belum Nilai)</span><span style="--sw:var(--bk-c4)">05 Sah Bayar</span></div><div class="bk-chart" data-source="ikut_tahun" data-draw="c-tahun"></div></div></div></section>
+<section id="f01" data-sec-panel="f01" hidden class="bk-sec"><div class="sec-head"><div><span class="eyebrow">Dashboard asal fail</span><h2>DASHBOARD CALON UJIAN (USER TESTING) – V1</h2><p class="sub">Unit PPT · JPK · Data live daripada tab V1 - 2. USER TEST (tanpa data sensitif). Dashboard asal menggabungkan V1 &amp; V2; di sini V1 sahaja.</p></div><a class="bk-btn" href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit#gid=771042155" target="_blank" rel="noopener">Lihat data tab ini ↗</a></div>
+<div class="bk-kpis"><div class="kpi tone-acc" id="kpi-d01-484435818"><span class="lbl">JUMLAH CALON UJIAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="JUMLAH CALON UJIAN" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=JUMLAH%20CALON%20UJIAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="JUMLAH CALON UJIAN"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="JUMLAH CALON UJIAN"></span></div><div class="kpi tone-ok" id="kpi-d01-3440805447"><span class="lbl">SUDAH BAYAR</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="SUDAH BAYAR" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=SUDAH%20BAYAR">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="SUDAH BAYAR"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="SUDAH BAYAR"></span></div><div class="kpi tone-warn" id="kpi-d01-1187842829"><span class="lbl">DALAM PROSES PERSIJILAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="DALAM PROSES PERSIJILAN" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=DALAM%20PROSES%20PERSIJILAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="DALAM PROSES PERSIJILAN"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="DALAM PROSES PERSIJILAN"></span></div><div class="kpi tone-bad" id="kpi-d01-697297445"><span class="lbl">BELUM DINILAI</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="BELUM DINILAI" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20DINILAI">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="BELUM DINILAI"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="BELUM DINILAI"></span></div><div class="kpi tone-ok" id="kpi-d01-4237738322"><span class="lbl">TERAMPIL (VERIFIKASI)</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="TERAMPIL (VERIFIKASI)" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TERAMPIL%20%28VERIFIKASI%29">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="TERAMPIL (VERIFIKASI)"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="TERAMPIL (VERIFIKASI)"></span></div><div class="kpi tone-bad" id="kpi-d01-3828548397"><span class="lbl">PPL BELUM DITUGASKAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="PPL BELUM DITUGASKAN" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20BELUM%20DITUGASKAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="PPL BELUM DITUGASKAN"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="PPL BELUM DITUGASKAN"></span></div><div class="kpi tone-bad" id="kpi-d01-2229847183"><span class="lbl">PPL BELUM TERIMA / TOLAK</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="PPL BELUM TERIMA / TOLAK" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20BELUM%20TERIMA%20%2F%20TOLAK">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="PPL BELUM TERIMA / TOLAK"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="PPL BELUM TERIMA / TOLAK"></span></div><div class="kpi tone-warn" id="kpi-d01-74728095"><span class="lbl">BELUM JPP</span><span class="big dash-skeleton" data-draw="kpi" data-src="d01" data-k="BELUM JPP" data-source="d01" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20JPP">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d01" data-k="BELUM JPP"></div></div><span class="nota" data-draw="kpinota" data-src="d01" data-k="BELUM JPP"></span></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d01-3128963069" data-embeddable><h3>KEPUTUSAN VERIFIKASI PPL</h3><div class="donut" data-draw="donut" data-src="d01" data-blok="KEPUTUSAN VERIFIKASI PPL" data-source="d01"></div><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Keputusan</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="KEPUTUSAN VERIFIKASI PPL" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d01-1393082609" data-embeddable><h3>STATUS PENUGASAN PPL</h3><div class="donut" data-draw="donut" data-src="d01" data-blok="STATUS PENUGASAN PPL" data-source="d01"></div><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status PPL</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="STATUS PENUGASAN PPL" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d01-3575558873" data-embeddable><h3>KEPUTUSAN JPP</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Keputusan JPP</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="KEPUTUSAN JPP" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d01-1765975169" data-embeddable><h3>TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d01" data-blok="TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)" data-source="d01"></div><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tempoh</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)"></tbody></table></div></div><div class="rkcard" id="rk-d01-621057838" data-embeddable><h3>CALON MENGIKUT TAHAP</h3><div class="colchart" data-draw="colchart" data-src="d01" data-blok="CALON MENGIKUT TAHAP" data-source="d01"></div><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahap</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="CALON MENGIKUT TAHAP"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d01-1434810118" data-embeddable><h3>KAEDAH PENILAIAN &amp; PERSIJILAN</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kaedah</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="KAEDAH PENILAIAN &amp; PERSIJILAN"></tbody></table></div></div><div class="rkcard" id="rk-d01-3687975616" data-embeddable><h3>STATUS BAYARAN</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Perkara</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="STATUS BAYARAN"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d01-996164308" data-embeddable><h3>CALON MENGIKUT NEGERI</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Negeri</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="CALON MENGIKUT NEGERI" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d01-3718050206" data-embeddable><h3>TREND TAHUNAN (TARIKH MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d01" data-blok="TREND TAHUNAN (TARIKH MOHON)" data-source="d01"></div><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahun</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="TREND TAHUNAN (TARIKH MOHON)"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d01-1361294336" data-embeddable><h3>10 PROGRAM TERTINGGI</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="10 PROGRAM TERTINGGI" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d01-1840051756" data-embeddable><h3>10 PP-PPT TERTINGGI</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama PP-PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="10 PP-PPT TERTINGGI" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d01-1827950337" data-embeddable><h3>PPL DENGAN BEBAN BELUM DINILAI TERTINGGI</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">PPL</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="PPL DENGAN BEBAN BELUM DINILAI TERTINGGI" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d01-84357171" data-embeddable><h3>PROGRAM DENGAN BACKLOG BELUM DINILAI TERTINGGI</h3><div class="tw"><table class="rk" data-source="d01" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d01" data-blok="PROGRAM DENGAN BACKLOG BELUM DINILAI TERTINGGI" data-click="01"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<p class="sub">Nota: “Belum dinilai” = Status PPL PPT “Belum Verifikasi”. Blok Agensi dan Mohon Serentak dalam dashboard asal bergantung pada data V2, jadi diganti dengan 10 PP-PPT tertinggi.</p></section>
+<section id="f02" data-sec-panel="f02" hidden class="bk-sec"><div class="sec-head"><div><span class="eyebrow">Dashboard asal fail</span><h2>DASHBOARD 02 PP MOHON PPL (BELUM TERAMPIL)</h2><p class="sub">Data live daripada tab 02 BELUM TERAMPIL (tanpa data sensitif).</p></div><a class="bk-btn" href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit#gid=480867050" target="_blank" rel="noopener">Lihat data tab ini ↗</a></div>
+<h3 class="blok">STATUS CALON YANG MERUJUK KEPADA BELUM TERAMPIL</h3>
+<div class="bk-kpis three"><div class="kpi tone-acc" id="kpi-d02-3440066296"><span class="lbl">JUMLAH CALON</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="JUMLAH CALON" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=JUMLAH%20CALON">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="JUMLAH CALON"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="JUMLAH CALON"></span></div><div class="kpi tone-bad" id="kpi-d02-3160589767"><span class="lbl">BELUM TERAMPIL</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="BELUM TERAMPIL" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20TERAMPIL">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="BELUM TERAMPIL"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="BELUM TERAMPIL"></span></div><div class="kpi tone-bad" id="kpi-d02-3239772088"><span class="lbl">CALON TARIK DIRI</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="CALON TARIK DIRI" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=CALON%20TARIK%20DIRI">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="CALON TARIK DIRI"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="CALON TARIK DIRI"></span></div><div class="kpi tone-warn" id="kpi-d02-4118963882"><span class="lbl">CALON TIDAK BERMINAT</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="CALON TIDAK BERMINAT" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=CALON%20TIDAK%20BERMINAT">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="CALON TIDAK BERMINAT"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="CALON TIDAK BERMINAT"></span></div><div class="kpi tone-warn" id="kpi-d02-3529973442"><span class="lbl">CALON TIDAK MEMBANGUNKAN PORTFOLIO</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="CALON TIDAK MEMBANGUNKAN PORTFOLIO" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=CALON%20TIDAK%20MEMBANGUNKAN%20PORTFOLIO">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="CALON TIDAK MEMBANGUNKAN PORTFOLIO"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="CALON TIDAK MEMBANGUNKAN PORTFOLIO"></span></div><div class="kpi tone-bad" id="kpi-d02-3274788623"><span class="lbl">TIDAK DAPAT DIHUBUNGI &amp; MELEBIHI TEMPOH KAUNSELING</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="TIDAK DAPAT DIHUBUNGI &amp; MELEBIHI TEMPOH KAUNSELING" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TIDAK%20DAPAT%20DIHUBUNGI%20%26%20MELEBIHI%20TEMPOH%20KAUNSELING">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="TIDAK DAPAT DIHUBUNGI &amp; MELEBIHI TEMPOH KAUNSELING"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="TIDAK DAPAT DIHUBUNGI &amp; MELEBIHI TEMPOH KAUNSELING"></span></div></div>
+<h3 class="blok">TUGASAN PEGAWAI (UPDATED PPT)</h3>
+<div class="bk-kpis"><div class="kpi tone-ok" id="kpi-d02-2273879725"><span class="lbl">UPDATED PPT / JUMLAH KESELURUHAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="UPDATED PPT / JUMLAH KESELURUHAN" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=UPDATED%20PPT%20%2F%20JUMLAH%20KESELURUHAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="UPDATED PPT / JUMLAH KESELURUHAN"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="UPDATED PPT / JUMLAH KESELURUHAN"></span></div><div class="kpi tone-warn" id="kpi-d02-2316681119"><span class="lbl">LOGIN PP - MOHON PPL</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="LOGIN PP - MOHON PPL" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=LOGIN%20PP%20-%20MOHON%20PPL">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="LOGIN PP - MOHON PPL"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="LOGIN PP - MOHON PPL"></span></div><div class="kpi tone-ok" id="kpi-d02-1771421013"><span class="lbl">SELESAI</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="SELESAI" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=SELESAI">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="SELESAI"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="SELESAI"></span></div><div class="kpi tone-warn" id="kpi-d02-1816810790"><span class="lbl">BANTUAN IT</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="BANTUAN IT" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BANTUAN%20IT">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="BANTUAN IT"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="BANTUAN IT"></span></div><div class="kpi tone-warn" id="kpi-d02-1431818480"><span class="lbl">IT MOHON PPL - PP EXPIRED</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="IT MOHON PPL - PP EXPIRED" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=IT%20MOHON%20PPL%20-%20PP%20EXPIRED">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="IT MOHON PPL - PP EXPIRED"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="IT MOHON PPL - PP EXPIRED"></span></div><div class="kpi tone-warn" id="kpi-d02-2900020909"><span class="lbl">SEMAKAN DO - TIADA PAPARAN NO.BATCH</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="SEMAKAN DO - TIADA PAPARAN NO.BATCH" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=SEMAKAN%20DO%20-%20TIADA%20PAPARAN%20NO.BATCH">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="SEMAKAN DO - TIADA PAPARAN NO.BATCH"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="SEMAKAN DO - TIADA PAPARAN NO.BATCH"></span></div><div class="kpi tone-warn" id="kpi-d02-183416695"><span class="lbl">TINDAKAN PP</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="TINDAKAN PP" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TINDAKAN%20PP">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="TINDAKAN PP"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="TINDAKAN PP"></span></div><div class="kpi tone-warn" id="kpi-d02-2653373475"><span class="lbl">TINDAKAN UNIT SIJIL</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="TINDAKAN UNIT SIJIL" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TINDAKAN%20UNIT%20SIJIL">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="TINDAKAN UNIT SIJIL"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="TINDAKAN UNIT SIJIL"></span></div><div class="kpi tone-ok" id="kpi-d02-2858341359"><span class="lbl">DO - COMPLETE CYCLE</span><span class="big dash-skeleton" data-draw="kpi" data-src="d02" data-k="DO - COMPLETE CYCLE" data-source="d02" data-field="Bil" data-where="Blok=KPI&amp;Kategori=DO%20-%20COMPLETE%20CYCLE">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d02" data-k="DO - COMPLETE CYCLE"></div></div><span class="nota" data-draw="kpinota" data-src="d02" data-k="DO - COMPLETE CYCLE"></span></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d02-1115529231" data-embeddable><h3>STATUS UPDATED PPT</h3><div class="tw"><table class="rk" data-source="d02" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status Updated PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d02" data-blok="STATUS UPDATED PPT" data-click="02"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d02-642045187" data-embeddable><h3>KATEGORI UPDATED</h3><div class="donut" data-draw="donut" data-src="d02" data-blok="KATEGORI UPDATED" data-source="d02"></div><div class="tw"><table class="rk" data-source="d02" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kategori</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d02" data-blok="KATEGORI UPDATED"></tbody></table></div></div></div>
+<div class="rkcard" id="mx-02-pegawai" data-embeddable><h3>RINGKASAN PEGAWAI — UPDATED PPT (TINDAKAN PEGAWAI)</h3><div class="tw"><table class="rk mx" data-source="d02_pegawai" data-row-key="Pegawai"><thead><tr><th data-field="Pegawai">Nama Pegawai</th><th data-field="Jumlah Keseluruhan" class="num">Jumlah Keseluruhan (Tugasan DO)</th><th data-field="LOGIN PP - MOHON PPL" class="num">LOGIN PP - MOHON PPL</th><th data-field="TINDAKAN PP" class="num">TINDAKAN PP</th><th data-field="BANTUAN IT" class="num">BANTUAN IT</th><th data-field="IT MOHON PPL - PP EXPIRED" class="num">IT MOHON PPL - PP EXPIRED</th><th data-field="TINDAKAN UNIT SIJIL" class="num">TINDAKAN UNIT SIJIL</th><th data-field="SELESAI" class="num">SELESAI</th><th data-field="VERIFIKASI PPL (TINDAKAN PPL)" class="num">VERIFIKASI PPL (TINDAKAN PPL)</th><th data-field="SEMAKAN DO - TIADA PAPARAN NO.BATCH" class="num">SEMAKAN DO - TIADA PAPARAN NO.BATCH</th><th data-field="DO - COMPLETE CYCLE" class="num">DO - COMPLETE CYCLE</th><th data-field="Jumlah Updated" class="num">Jumlah Updated PPT</th><th data-field="Belum Updated" class="num">Belum Updated PPT (Perbezaan)</th></tr></thead><tbody data-draw="mx" data-src="d02_pegawai"></tbody></table></div></div>
+<h3 class="blok">CALON MENGIKUT NEGERI DAN STATUS PP-PPT</h3>
+<div class="bk-pair"><div class="rkcard" id="rk-d02-1883355716" data-embeddable><h3>JUMLAH CALON MENGIKUT NEGERI</h3><div class="tw"><table class="rk" data-source="d02" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Negeri</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d02" data-blok="JUMLAH CALON MENGIKUT NEGERI" data-click="02"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d02-554687448" data-embeddable><h3>STATUS PP PPT</h3><div class="donut" data-draw="donut" data-src="d02" data-blok="STATUS PP PPT" data-source="d02"></div><div class="tw"><table class="rk" data-source="d02" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status PP PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d02" data-blok="STATUS PP PPT" data-click="02"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="rkcard" id="perhatian-02"><h3>PERHATIAN</h3><ul class="perhatian" data-draw="perhatian02" data-source="d02 d02_negeri"></ul></div>
+<div class="rkcard" id="mx-02-negeri" data-embeddable><h3>STATUS PP PPT MENGIKUT NEGERI</h3><div class="tw"><table class="rk mx" data-source="d02_negeri" data-row-key="Negeri"><thead><tr><th data-field="Negeri">Negeri</th><th data-field="Belum Terampil" class="num">Belum Terampil</th><th data-field="Tarik Diri" class="num">Tarik Diri</th><th data-field="Tidak Berminat" class="num">Tidak Berminat</th><th data-field="Tiada Portfolio" class="num">Tiada Portfolio</th><th data-field="Tidak Dapat Dihubungi" class="num">Tidak Dapat Dihubungi</th><th data-field="Jumlah" class="num">Jumlah</th><th data-field="% Belum Terampil" class="num">% Belum Terampil</th></tr></thead><tbody data-draw="mx" data-src="d02_negeri"></tbody></table></div></div>
+<div class="rkcard" id="mx-02-agihan" data-embeddable><h3>AGIHAN TUGASAN MENGIKUT PEGAWAI</h3><div class="tw"><table class="rk mx" data-source="d02_pegawai" data-row-key="Pegawai"><thead><tr><th data-field="Pegawai">Pegawai (DO)</th><th data-field="Negeri">Negeri</th><th data-field="Jumlah Keseluruhan" class="num">Jumlah</th></tr></thead><tbody data-draw="mx" data-src="d02_pegawai"></tbody></table></div></div></section>
+<section id="f03" data-sec-panel="f03" hidden class="bk-sec"><div class="sec-head"><div><span class="eyebrow">Dashboard asal fail</span><h2>DASHBOARD 03 PP MOHON PPL (TERAMPIL)</h2><p class="sub">Unit PPT · JPK · Data live daripada tab 03 TERAMPIL MOHON PPL. Kriteria: Flow Penilaian PP-PPT (Mohon PPL), Status PP PPT Terampil &amp; Amali.</p></div><a class="bk-btn" href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit#gid=1487280764" target="_blank" rel="noopener">Lihat data tab ini ↗</a></div>
+<div class="bk-kpis three"><div class="kpi tone-acc" id="kpi-d03-3521267321"><span class="lbl">JUMLAH PERMOHONAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="JUMLAH PERMOHONAN" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=JUMLAH%20PERMOHONAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="JUMLAH PERMOHONAN"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="JUMLAH PERMOHONAN"></span></div><div class="kpi tone-bad" id="kpi-d03-3828548397"><span class="lbl">PPL BELUM DITUGASKAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="PPL BELUM DITUGASKAN" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20BELUM%20DITUGASKAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="PPL BELUM DITUGASKAN"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="PPL BELUM DITUGASKAN"></span></div><div class="kpi tone-ok" id="kpi-d03-928683527"><span class="lbl">PPL SUDAH DITUGASKAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="PPL SUDAH DITUGASKAN" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20SUDAH%20DITUGASKAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="PPL SUDAH DITUGASKAN"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="PPL SUDAH DITUGASKAN"></span></div></div>
+<h3 class="blok">PP-PPT : TERAMPIL &amp; AMALI DAN CALON TELAH DINILAI PPL-PPT</h3>
+<div class="bk-kpis three"><div class="kpi tone-warn" id="kpi-d03-2783753801"><span class="lbl">TANGGUH</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="TANGGUH" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TANGGUH">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="TANGGUH"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="TANGGUH"></span><span class="tindakan">Tindakan PP-PPT: Semak Catatan PPL, bimbing calon melengkapkan atau memperbaiki portfolio dan bukti, kemudian mohon verifikasi PPL semula.</span></div><div class="kpi tone-bad" id="kpi-d03-2384728647"><span class="lbl">GAGAL (TIDAK HADIR)</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="GAGAL (TIDAK HADIR)" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=GAGAL%20%28TIDAK%20HADIR%29">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="GAGAL (TIDAK HADIR)"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="GAGAL (TIDAK HADIR)"></span><span class="tindakan">Tindakan IT: PPL Selesai Tugasan. Mohon IT untuk semak Status Permohonan dan No.Batch PPL.</span></div><div class="kpi tone-bad" id="kpi-d03-3160589767"><span class="lbl">BELUM TERAMPIL</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="BELUM TERAMPIL" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20TERAMPIL">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="BELUM TERAMPIL"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="BELUM TERAMPIL"></span><span class="tindakan">Tindakan PP-PPT: Kenal pasti CU/WA yang belum dicapai, bimbing calon membina bukti baharu, nilai semula dan mohon verifikasi PPL semula.</span></div><div class="kpi tone-ok" id="kpi-d03-3720083241"><span class="lbl">TERAMPIL</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="TERAMPIL" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TERAMPIL">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="TERAMPIL"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="TERAMPIL"></span><span class="tindakan">Tindakan PP-PPT: Pastikan laporan dan dokumen calon lengkap untuk dibawa ke JPP, kemudian pantau proses persijilan sehingga sijil dikeluarkan.</span></div><div class="kpi tone-ok" id="kpi-d03-931874435"><span class="lbl">TERAMPIL CU</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="TERAMPIL CU" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TERAMPIL%20CU">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="TERAMPIL CU"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="TERAMPIL CU"></span><span class="tindakan">Tindakan PP-PPT: Maklumkan calon CU yang telah diiktiraf, dan bimbing calon melengkapkan baki CU untuk sijil penuh.</span></div><div class="kpi tone-warn" id="kpi-d03-570879546"><span class="lbl">BELUM VERIFIKASI</span><span class="big dash-skeleton" data-draw="kpi" data-src="d03" data-k="BELUM VERIFIKASI" data-source="d03" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20VERIFIKASI">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d03" data-k="BELUM VERIFIKASI"></div></div><span class="nota" data-draw="kpinota" data-src="d03" data-k="BELUM VERIFIKASI"></span><span class="tindakan">Tindakan PP-PPT: Pastikan PPL ditugaskan, sediakan portfolio untuk verifikasi, dan susuli tarikh verifikasi dengan PPL.</span></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d03-3373206202" data-embeddable><h3>STATUS PP</h3><div class="donut" data-draw="donut" data-src="d03" data-blok="STATUS PP" data-source="d03"></div><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status PP</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="STATUS PP" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d03-2189178751" data-embeddable><h3>UPDATED PPT</h3><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Updated PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="UPDATED PPT" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d03-2083010806" data-embeddable><h3>TEMPOH CALON TERAMPIL &amp; AMALI MENUNGGU PP MOHON PPL (DARI TARIKH MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d03" data-blok="TEMPOH MENUNGGU PP MOHON PPL" data-source="d03"></div><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tempoh</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="TEMPOH MENUNGGU PP MOHON PPL"></tbody></table></div></div><div class="rkcard" id="rk-d03-1702550976" data-embeddable><h3>PERMOHONAN MENGIKUT TAHAP</h3><div class="colchart" data-draw="colchart" data-src="d03" data-blok="PERMOHONAN MENGIKUT TAHAP" data-source="d03"></div><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahap</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="PERMOHONAN MENGIKUT TAHAP"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d03-1300931120" data-embeddable><h3>KAEDAH PENILAIAN</h3><div class="donut" data-draw="donut" data-src="d03" data-blok="KAEDAH PENILAIAN" data-source="d03"></div><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kaedah Penilaian</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="KAEDAH PENILAIAN" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d03-622195150" data-embeddable><h3>KAEDAH PERSIJILAN</h3><div class="donut" data-draw="donut" data-src="d03" data-blok="KAEDAH PERSIJILAN" data-source="d03"></div><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kaedah Persijilan</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="KAEDAH PERSIJILAN" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d03-2090005473" data-embeddable><h3>PERMOHONAN MENGIKUT NEGERI</h3><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Negeri</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="PERMOHONAN MENGIKUT NEGERI" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d03-2295934880" data-embeddable><h3>TREND TAHUNAN (TAHUN MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d03" data-blok="TREND TAHUNAN (TAHUN MOHON)" data-source="d03"></div><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahun</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="TREND TAHUNAN (TAHUN MOHON)"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d03-1184313869" data-embeddable><h3>SALURAN PERMOHONAN</h3><div class="donut" data-draw="donut" data-src="d03" data-blok="SALURAN PERMOHONAN" data-source="d03"></div><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Saluran</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="SALURAN PERMOHONAN" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d03-3687975616" data-embeddable><h3>STATUS BAYARAN</h3><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status Bayaran</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="STATUS BAYARAN"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d03-1361294336" data-embeddable><h3>10 PROGRAM TERTINGGI</h3><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="10 PROGRAM TERTINGGI" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d03-2921276644" data-embeddable><h3>10 PP-PPT DENGAN BILANGAN CALON TERTINGGI</h3><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama PP-PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="10 PP-PPT DENGAN BILANGAN CALON TERTINGGI" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d03-1530524804" data-embeddable><h3>10 PUSAT AMALI TERTINGGI</h3><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Pusat Amali</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="10 PUSAT AMALI TERTINGGI" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d03-3869690536" data-embeddable><h3>10 PPL-PPT DENGAN BILANGAN CALON TERTINGGI</h3><div class="tw"><table class="rk" data-source="d03" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama PPL-PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d03" data-blok="10 PPL-PPT DENGAN BILANGAN CALON TERTINGGI" data-click="03"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<p class="sub">Nota: Jadual “Tempoh” hanya mengira calon yang belum ada nama PPL-PPT (menunggu PP mohon PPL); peratus tempoh berbanding jumlah itu.</p></section>
+<section id="f04" data-sec-panel="f04" hidden class="bk-sec"><div class="sec-head"><div><span class="eyebrow">Dashboard asal fail</span><h2>DASHBOARD 04 PP MOHON PPL (BELUM NILAI) – MySPIKE V1 2026</h2><p class="sub">Unit PPT · JPK · Data live daripada tab 04 PP BELUM NILAI (tanpa data sensitif).</p></div><a class="bk-btn" href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit#gid=116451650" target="_blank" rel="noopener">Lihat data tab ini ↗</a></div>
+<div class="bk-kpis three"><div class="kpi tone-acc" id="kpi-d04-5407255"><span class="lbl">JUMLAH PP BELUM NILAI</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04" data-k="JUMLAH PP BELUM NILAI" data-source="d04" data-field="Bil" data-where="Blok=KPI&amp;Kategori=JUMLAH%20PP%20BELUM%20NILAI">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04" data-k="JUMLAH PP BELUM NILAI"></div></div><span class="nota" data-draw="kpinota" data-src="d04" data-k="JUMLAH PP BELUM NILAI"></span></div><div class="kpi tone-warn" id="kpi-d04-365471982"><span class="lbl">STATUS PP: TERIMA</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04" data-k="STATUS PP: TERIMA" data-source="d04" data-field="Bil" data-where="Blok=KPI&amp;Kategori=STATUS%20PP%3A%20TERIMA">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04" data-k="STATUS PP: TERIMA"></div></div><span class="nota" data-draw="kpinota" data-src="d04" data-k="STATUS PP: TERIMA"></span></div><div class="kpi tone-ok" id="kpi-d04-3563139178"><span class="lbl">STATUS PP: SELESAI PP</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04" data-k="STATUS PP: SELESAI PP" data-source="d04" data-field="Bil" data-where="Blok=KPI&amp;Kategori=STATUS%20PP%3A%20SELESAI%20PP">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04" data-k="STATUS PP: SELESAI PP"></div></div><span class="nota" data-draw="kpinota" data-src="d04" data-k="STATUS PP: SELESAI PP"></span></div><div class="kpi tone-bad" id="kpi-d04-3828548397"><span class="lbl">PPL BELUM DITUGASKAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04" data-k="PPL BELUM DITUGASKAN" data-source="d04" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20BELUM%20DITUGASKAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04" data-k="PPL BELUM DITUGASKAN"></div></div><span class="nota" data-draw="kpinota" data-src="d04" data-k="PPL BELUM DITUGASKAN"></span></div><div class="kpi tone-bad" id="kpi-d04-2836139249"><span class="lbl">BAYARAN BELUM DITERIMA</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04" data-k="BAYARAN BELUM DITERIMA" data-source="d04" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BAYARAN%20BELUM%20DITERIMA">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04" data-k="BAYARAN BELUM DITERIMA"></div></div><span class="nota" data-draw="kpinota" data-src="d04" data-k="BAYARAN BELUM DITERIMA"></span></div><div class="kpi tone-warn" id="kpi-d04-74728095"><span class="lbl">BELUM JPP</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04" data-k="BELUM JPP" data-source="d04" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20JPP">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04" data-k="BELUM JPP"></div></div><span class="nota" data-draw="kpinota" data-src="d04" data-k="BELUM JPP"></span></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-1496039027" data-embeddable><h3>STATUS PP (PEGAWAI PENILAI)</h3><div class="donut" data-draw="donut" data-src="d04" data-blok="STATUS PP (PEGAWAI PENILAI)" data-source="d04"></div><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status PP</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="STATUS PP (PEGAWAI PENILAI)" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04-1184313869" data-embeddable><h3>SALURAN PERMOHONAN</h3><div class="donut" data-draw="donut" data-src="d04" data-blok="SALURAN PERMOHONAN" data-source="d04"></div><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Saluran</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="SALURAN PERMOHONAN" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-2865642302" data-embeddable><h3>SEMAKAN STATUS PROSES</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="SEMAKAN STATUS PROSES"></tbody></table></div></div><div class="rkcard" id="mx-04-saluran" data-embeddable><h3>STATUS PP MENGIKUT SALURAN</h3><div class="tw"><table class="rk mx" data-source="d04_saluran" data-row-key="Status PP"><thead><tr><th data-field="Status PP">Status PP</th><th data-field="PPT - Lantikan Khas" class="num">PPT - Lantikan Khas</th><th data-field="Biasa - PPT Melalui JPK" class="num">Biasa - PPT Melalui JPK</th><th data-field="Jumlah" class="num">Jumlah</th></tr></thead><tbody data-draw="mx" data-src="d04_saluran"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-2929795877" data-embeddable><h3>TEMPOH MENUNGGU (DARI TARIKH MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d04" data-blok="TEMPOH MENUNGGU (DARI TARIKH MOHON)" data-source="d04"></div><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tempoh</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="TEMPOH MENUNGGU (DARI TARIKH MOHON)"></tbody></table></div></div><div class="rkcard" id="rk-d04-1702550976" data-embeddable><h3>PERMOHONAN MENGIKUT TAHAP</h3><div class="colchart" data-draw="colchart" data-src="d04" data-blok="PERMOHONAN MENGIKUT TAHAP" data-source="d04"></div><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahap</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="PERMOHONAN MENGIKUT TAHAP"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-1434810118" data-embeddable><h3>KAEDAH PENILAIAN &amp; PERSIJILAN</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kaedah</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="KAEDAH PENILAIAN &amp; PERSIJILAN"></tbody></table></div></div><div class="rkcard" id="rk-d04-3687975616" data-embeddable><h3>STATUS BAYARAN</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status Bayaran</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="STATUS BAYARAN"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-2090005473" data-embeddable><h3>PERMOHONAN MENGIKUT NEGERI</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Negeri</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="PERMOHONAN MENGIKUT NEGERI" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04-2295934880" data-embeddable><h3>TREND TAHUNAN (TAHUN MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d04" data-blok="TREND TAHUNAN (TAHUN MOHON)" data-source="d04"></div><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahun</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="TREND TAHUNAN (TAHUN MOHON)"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-1361294336" data-embeddable><h3>10 PROGRAM TERTINGGI</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="10 PROGRAM TERTINGGI" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04-3403584027" data-embeddable><h3>10 PP-PPT DENGAN BEBAN BELUM DINILAI TERTINGGI</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">PP-PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="10 PP-PPT DENGAN BEBAN BELUM DINILAI TERTINGGI" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-537503813" data-embeddable><h3>10 PUSAT AMALI TERTINGGI (PENILAIAN AMALI)</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Pusat Amali</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="10 PUSAT AMALI TERTINGGI (PENILAIAN AMALI)" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04-1461729331" data-embeddable><h3>10 PROGRAM – STATUS PP TERIMA (BELUM SELESAI PP)</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="10 PROGRAM – STATUS PP TERIMA (BELUM SELESAI PP)" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04-3723152031" data-embeddable><h3>KEMASKINI PP (UPDATED PP)</h3><div class="tw"><table class="rk" data-source="d04" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kemaskini PP</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04" data-blok="KEMASKINI PP (UPDATED PP)" data-click="04"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rekod-04-updated" data-embeddable><h3>REKOD DIKEMAS KINI (UPDATED PP)</h3><div class="tw"><table class="rk" data-source="s04" data-row-key="Bil"><thead><tr><th data-field="Bil">Bil</th><th data-field="Nama Pemohon">Nama Pemohon</th><th data-field="ID PPT">ID PPT</th><th data-field="Updated">Updated PP</th><th data-field="Status PP">Status PP</th></tr></thead><tbody data-draw="upd04"></tbody></table></div></div></div>
+<p class="sub">Nota: Peratus dikira berbanding jumlah PP belum nilai, kecuali blok Pusat Amali (berbanding rekod yang ada pusat amali) dan Program – Status PP Terima (berbanding rekod Status PP Terima).</p></section>
+<section id="f04b" data-sec-panel="f04b" hidden class="bk-sec"><div class="sec-head"><div><span class="eyebrow">Dashboard asal fail</span><h2>DASHBOARD 04 PP MOHON PPL (TERIMA TUGASAN) · SUBSET 04</h2><p class="sub">Data live daripada tab 04B PP TERIMA TUGASAN: rekod 04 yang PP sudah terima tugasan tetapi belum nilai. Kiraan sama seperti dashboard 04; rekod ini sudah termasuk dalam jumlah 04.</p></div><a class="bk-btn" href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit#gid=856848066" target="_blank" rel="noopener">Lihat data tab ini ↗</a></div>
+<div class="bk-kpis three"><div class="kpi tone-acc" id="kpi-d04b-5407255"><span class="lbl">JUMLAH PP BELUM NILAI</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04b" data-k="JUMLAH PP BELUM NILAI" data-source="d04b" data-field="Bil" data-where="Blok=KPI&amp;Kategori=JUMLAH%20PP%20BELUM%20NILAI">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04b" data-k="JUMLAH PP BELUM NILAI"></div></div><span class="nota" data-draw="kpinota" data-src="d04b" data-k="JUMLAH PP BELUM NILAI"></span></div><div class="kpi tone-warn" id="kpi-d04b-365471982"><span class="lbl">STATUS PP: TERIMA</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04b" data-k="STATUS PP: TERIMA" data-source="d04b" data-field="Bil" data-where="Blok=KPI&amp;Kategori=STATUS%20PP%3A%20TERIMA">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04b" data-k="STATUS PP: TERIMA"></div></div><span class="nota" data-draw="kpinota" data-src="d04b" data-k="STATUS PP: TERIMA"></span></div><div class="kpi tone-ok" id="kpi-d04b-3563139178"><span class="lbl">STATUS PP: SELESAI PP</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04b" data-k="STATUS PP: SELESAI PP" data-source="d04b" data-field="Bil" data-where="Blok=KPI&amp;Kategori=STATUS%20PP%3A%20SELESAI%20PP">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04b" data-k="STATUS PP: SELESAI PP"></div></div><span class="nota" data-draw="kpinota" data-src="d04b" data-k="STATUS PP: SELESAI PP"></span></div><div class="kpi tone-bad" id="kpi-d04b-3828548397"><span class="lbl">PPL BELUM DITUGASKAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04b" data-k="PPL BELUM DITUGASKAN" data-source="d04b" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20BELUM%20DITUGASKAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04b" data-k="PPL BELUM DITUGASKAN"></div></div><span class="nota" data-draw="kpinota" data-src="d04b" data-k="PPL BELUM DITUGASKAN"></span></div><div class="kpi tone-bad" id="kpi-d04b-2836139249"><span class="lbl">BAYARAN BELUM DITERIMA</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04b" data-k="BAYARAN BELUM DITERIMA" data-source="d04b" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BAYARAN%20BELUM%20DITERIMA">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04b" data-k="BAYARAN BELUM DITERIMA"></div></div><span class="nota" data-draw="kpinota" data-src="d04b" data-k="BAYARAN BELUM DITERIMA"></span></div><div class="kpi tone-warn" id="kpi-d04b-74728095"><span class="lbl">BELUM JPP</span><span class="big dash-skeleton" data-draw="kpi" data-src="d04b" data-k="BELUM JPP" data-source="d04b" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20JPP">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d04b" data-k="BELUM JPP"></div></div><span class="nota" data-draw="kpinota" data-src="d04b" data-k="BELUM JPP"></span></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-1496039027" data-embeddable><h3>STATUS PP (PEGAWAI PENILAI)</h3><div class="donut" data-draw="donut" data-src="d04b" data-blok="STATUS PP (PEGAWAI PENILAI)" data-source="d04b"></div><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status PP</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="STATUS PP (PEGAWAI PENILAI)" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04b-1184313869" data-embeddable><h3>SALURAN PERMOHONAN</h3><div class="donut" data-draw="donut" data-src="d04b" data-blok="SALURAN PERMOHONAN" data-source="d04b"></div><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Saluran</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="SALURAN PERMOHONAN" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-2865642302" data-embeddable><h3>SEMAKAN STATUS PROSES</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="SEMAKAN STATUS PROSES"></tbody></table></div></div><div class="rkcard" id="mx-d04b-saluran" data-embeddable><h3>STATUS PP MENGIKUT SALURAN</h3><div class="tw"><table class="rk mx" data-source="d04b_saluran" data-row-key="Status PP"><thead><tr><th data-field="Status PP">Status PP</th><th data-field="PPT - Lantikan Khas" class="num">PPT - Lantikan Khas</th><th data-field="Biasa - PPT Melalui JPK" class="num">Biasa - PPT Melalui JPK</th><th data-field="Jumlah" class="num">Jumlah</th></tr></thead><tbody data-draw="mx" data-src="d04b_saluran"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-2929795877" data-embeddable><h3>TEMPOH MENUNGGU (DARI TARIKH MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d04b" data-blok="TEMPOH MENUNGGU (DARI TARIKH MOHON)" data-source="d04b"></div><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tempoh</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="TEMPOH MENUNGGU (DARI TARIKH MOHON)"></tbody></table></div></div><div class="rkcard" id="rk-d04b-1702550976" data-embeddable><h3>PERMOHONAN MENGIKUT TAHAP</h3><div class="colchart" data-draw="colchart" data-src="d04b" data-blok="PERMOHONAN MENGIKUT TAHAP" data-source="d04b"></div><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahap</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="PERMOHONAN MENGIKUT TAHAP"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-1434810118" data-embeddable><h3>KAEDAH PENILAIAN &amp; PERSIJILAN</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kaedah</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="KAEDAH PENILAIAN &amp; PERSIJILAN"></tbody></table></div></div><div class="rkcard" id="rk-d04b-3687975616" data-embeddable><h3>STATUS BAYARAN</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status Bayaran</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="STATUS BAYARAN"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-2090005473" data-embeddable><h3>PERMOHONAN MENGIKUT NEGERI</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Negeri</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="PERMOHONAN MENGIKUT NEGERI" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04b-2295934880" data-embeddable><h3>TREND TAHUNAN (TAHUN MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d04b" data-blok="TREND TAHUNAN (TAHUN MOHON)" data-source="d04b"></div><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahun</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="TREND TAHUNAN (TAHUN MOHON)"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-1361294336" data-embeddable><h3>10 PROGRAM TERTINGGI</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="10 PROGRAM TERTINGGI" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04b-3403584027" data-embeddable><h3>10 PP-PPT DENGAN BEBAN BELUM DINILAI TERTINGGI</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">PP-PPT</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="10 PP-PPT DENGAN BEBAN BELUM DINILAI TERTINGGI" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-537503813" data-embeddable><h3>10 PUSAT AMALI TERTINGGI (PENILAIAN AMALI)</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Pusat Amali</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="10 PUSAT AMALI TERTINGGI (PENILAIAN AMALI)" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d04b-1461729331" data-embeddable><h3>10 PROGRAM – STATUS PP TERIMA (BELUM SELESAI PP)</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="10 PROGRAM – STATUS PP TERIMA (BELUM SELESAI PP)" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d04b-3723152031" data-embeddable><h3>KEMASKINI PP (UPDATED PP)</h3><div class="tw"><table class="rk" data-source="d04b" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kemaskini PP</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d04b" data-blok="KEMASKINI PP (UPDATED PP)" data-click="04B"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<p class="sub">Nota: 04B ialah sebahagian daripada 04 (semua ID PPT 04B ada dalam 04), jadi ia tidak ditambah lagi ke dalam jumlah backlog.</p></section>
+<section id="f05" data-sec-panel="f05" hidden class="bk-sec"><div class="sec-head"><div><span class="eyebrow">Dashboard asal fail</span><h2>DASHBOARD CALON SAH BAYARAN – V1 SAH BAYARAN</h2><p class="sub">Unit PPT · JPK · Data live daripada tab 05 SAH BAYAR (asal: tab V1 - Sah Bayaran fail 05, tanpa data sensitif).</p></div><a class="bk-btn" href="https://docs.google.com/spreadsheets/d/1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU/edit#gid=642483131" target="_blank" rel="noopener">Lihat data tab ini ↗</a></div>
+<div class="bk-kpis"><div class="kpi tone-acc" id="kpi-d05-4027328779"><span class="lbl">JUMLAH CALON SAH BAYARAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="JUMLAH CALON SAH BAYARAN" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=JUMLAH%20CALON%20SAH%20BAYARAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="JUMLAH CALON SAH BAYARAN"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="JUMLAH CALON SAH BAYARAN"></span></div><div class="kpi tone-acc" id="kpi-d05-3399846251"><span class="lbl">SUDAH BAYAR (V1)</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="SUDAH BAYAR (V1)" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=SUDAH%20BAYAR%20%28V1%29">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="SUDAH BAYAR (V1)"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="SUDAH BAYAR (V1)"></span></div><div class="kpi tone-acc" id="kpi-d05-432806977"><span class="lbl">BELUM BAYAR (V1)</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="BELUM BAYAR (V1)" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20BAYAR%20%28V1%29">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="BELUM BAYAR (V1)"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="BELUM BAYAR (V1)"></span></div><div class="kpi tone-acc" id="kpi-d05-454876718"><span class="lbl">PPT MELALUI JPK</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="PPT MELALUI JPK" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPT%20MELALUI%20JPK">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="PPT MELALUI JPK"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="PPT MELALUI JPK"></span></div><div class="kpi tone-acc" id="kpi-d05-1821629875"><span class="lbl">PPT KHAS</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="PPT KHAS" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPT%20KHAS">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="PPT KHAS"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="PPT KHAS"></span></div></div>
+<div class="bk-kpis"><div class="kpi tone-bad" id="kpi-d05-697297445"><span class="lbl">BELUM DINILAI</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="BELUM DINILAI" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20DINILAI">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="BELUM DINILAI"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="BELUM DINILAI"></span></div><div class="kpi tone-ok" id="kpi-d05-4237738322"><span class="lbl">TERAMPIL (VERIFIKASI)</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="TERAMPIL (VERIFIKASI)" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=TERAMPIL%20%28VERIFIKASI%29">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="TERAMPIL (VERIFIKASI)"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="TERAMPIL (VERIFIKASI)"></span></div><div class="kpi tone-bad" id="kpi-d05-3828548397"><span class="lbl">PPL BELUM DITUGASKAN</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="PPL BELUM DITUGASKAN" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20BELUM%20DITUGASKAN">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="PPL BELUM DITUGASKAN"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="PPL BELUM DITUGASKAN"></span></div><div class="kpi tone-bad" id="kpi-d05-2229847183"><span class="lbl">PPL BELUM TERIMA / TOLAK</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="PPL BELUM TERIMA / TOLAK" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=PPL%20BELUM%20TERIMA%20%2F%20TOLAK">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="PPL BELUM TERIMA / TOLAK"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="PPL BELUM TERIMA / TOLAK"></span></div><div class="kpi tone-warn" id="kpi-d05-74728095"><span class="lbl">BELUM JPP</span><span class="big dash-skeleton" data-draw="kpi" data-src="d05" data-k="BELUM JPP" data-source="d05" data-field="Bil" data-where="Blok=KPI&amp;Kategori=BELUM%20JPP">—</span><div class="meter"><div class="fill" data-draw="kpibar" data-src="d05" data-k="BELUM JPP"></div></div><span class="nota" data-draw="kpinota" data-src="d05" data-k="BELUM JPP"></span></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d05-1184313869" data-embeddable><h3>SALURAN PERMOHONAN</h3><div class="donut" data-draw="donut" data-src="d05" data-blok="SALURAN PERMOHONAN" data-source="d05"></div><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Saluran Permohonan</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="SALURAN PERMOHONAN" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d05-3128963069" data-embeddable><h3>KEPUTUSAN VERIFIKASI PPL</h3><div class="donut" data-draw="donut" data-src="d05" data-blok="KEPUTUSAN VERIFIKASI PPL" data-source="d05"></div><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Keputusan</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="KEPUTUSAN VERIFIKASI PPL" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d05-1393082609" data-embeddable><h3>STATUS PENUGASAN PPL</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Status PPL</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="STATUS PENUGASAN PPL" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d05-3575558873" data-embeddable><h3>KEPUTUSAN JPP</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Keputusan JPP</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="KEPUTUSAN JPP" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d05-1765975169" data-embeddable><h3>TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d05" data-blok="TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)" data-source="d05"></div><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tempoh</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)"></tbody></table></div></div><div class="rkcard" id="rk-d05-621057838" data-embeddable><h3>CALON MENGIKUT TAHAP</h3><div class="colchart" data-draw="colchart" data-src="d05" data-blok="CALON MENGIKUT TAHAP" data-source="d05"></div><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahap</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="CALON MENGIKUT TAHAP"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d05-1434810118" data-embeddable><h3>KAEDAH PENILAIAN &amp; PERSIJILAN</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Kaedah</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="KAEDAH PENILAIAN &amp; PERSIJILAN"></tbody></table></div></div><div class="rkcard" id="rk-d05-3687975616" data-embeddable><h3>STATUS BAYARAN</h3><div class="donut" data-draw="donut" data-src="d05" data-blok="STATUS BAYARAN" data-source="d05"></div><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Perkara</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="STATUS BAYARAN"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d05-996164308" data-embeddable><h3>CALON MENGIKUT NEGERI</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Negeri</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="CALON MENGIKUT NEGERI" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d05-3718050206" data-embeddable><h3>TREND TAHUNAN (TARIKH MOHON)</h3><div class="colchart" data-draw="colchart" data-src="d05" data-blok="TREND TAHUNAN (TARIKH MOHON)" data-source="d05"></div><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Tahun</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="TREND TAHUNAN (TARIKH MOHON)"></tbody></table></div></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d05-1361294336" data-embeddable><h3>10 PROGRAM TERTINGGI</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="10 PROGRAM TERTINGGI" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d05-2074925769" data-embeddable><h3>10 AGENSI / PENYEDIA TERTINGGI</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Agensi</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="10 AGENSI / PENYEDIA TERTINGGI" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<div class="bk-pair"><div class="rkcard" id="rk-d05-1827950337" data-embeddable><h3>PPL DENGAN BEBAN BELUM DINILAI TERTINGGI</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">PPL</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="PPL DENGAN BEBAN BELUM DINILAI TERTINGGI" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div><div class="rkcard" id="rk-d05-84357171" data-embeddable><h3>PROGRAM DENGAN BACKLOG BELUM DINILAI TERTINGGI</h3><div class="tw"><table class="rk" data-source="d05" data-row-key="Blok,Kategori"><thead><tr><th data-field="Kategori">Nama Program</th><th data-field="Bil" class="num">Bil.</th><th data-field="Peratus" class="num">%</th><th class="barcell">Perbandingan</th></tr></thead><tbody data-draw="rk" data-src="d05" data-blok="PROGRAM DENGAN BACKLOG BELUM DINILAI TERTINGGI" data-click="05"></tbody></table></div><p class="hint">Klik baris untuk lihat rekod</p></div></div>
+<p class="sub">Nota: Status V1: Telah Dibayar = Sudah Bayar, Belum Verifikasi = Belum Dinilai. Peratus blok Tempoh Menunggu dan senarai PPL / program belum dinilai dikira daripada jumlah Belum Dinilai. Mohon Serentak tiada data dalam V1, jadi tidak dipaparkan.</p></section>
+<section id="data" data-sec-panel="data" hidden class="bk-sec"><p class="sub">Data asal tanpa No. KP, emel atau no. telefon. Cari apa-apa teks (nama, ID PPT, program, negeri, status), atau klik baris dalam jadual dashboard untuk terus ke sini. Untuk semua lajur, buka tab dalam Google Sheet.</p>
+<div class="bk-tabs"><button class="bk-btn bk-jt" type="button" data-jadual="01" aria-pressed="false">01 User Testing</button><button class="bk-btn bk-jt" type="button" data-jadual="02" aria-pressed="true">02 PP Mohon PPL (Belum Terampil)</button><button class="bk-btn bk-jt" type="button" data-jadual="03" aria-pressed="false">03 PP Mohon PPL (Terampil)</button><button class="bk-btn bk-jt" type="button" data-jadual="04" aria-pressed="false">04 PP Mohon PPL (Belum Nilai)</button><button class="bk-btn bk-jt" type="button" data-jadual="04B" aria-pressed="false">04B PP Mohon PPL (Terima Tugasan)</button><button class="bk-btn bk-jt" type="button" data-jadual="05" aria-pressed="false">05 Sah Bayar</button></div>
+<div class="bk-row"><input class="bk-search" id="cari" type="search" placeholder="Cari nama, ID PPT, program, negeri, status…" aria-label="Cari"><button class="bk-btn ghost" id="kosong-cari" type="button">Kosongkan carian</button><span class="sub" data-draw="kiraan-jadual">—</span></div>
+<div data-tab-panel="01" hidden><div class="tw tall"><table class="rk" data-source="s01" data-row-key="Bil"><thead><tr><th data-field="Bil">Bil</th><th data-field="Tarikh Mohon">Tarikh Mohon</th><th data-field="Negeri">Negeri</th><th data-field="Saluran Permohonan">Saluran Permohonan</th><th data-field="Flow Permohonan">Flow Permohonan</th><th data-field="ID PPT">ID PPT</th><th data-field="Nama Pemohon">Nama Pemohon</th><th data-field="Nama Program">Nama Program</th><th data-field="Tahap">Tahap</th><th data-field="Status PP">Status PP</th><th data-field="Status PP PPT">Status PP PPT</th><th data-field="Status PPL PPT">Status PPL PPT</th><th data-field="Nama PP-PPT">Nama PP-PPT</th></tr></thead><tbody data-draw="t01"></tbody></table></div></div>
+<div data-tab-panel="02"><div class="tw tall"><table class="rk" data-source="s02" data-row-key="Bil"><thead><tr><th data-field="Bil">Bil</th><th data-field="Tarikh Mohon">Tarikh Mohon</th><th data-field="Negeri">Negeri</th><th data-field="Saluran Permohonan">Saluran Permohonan</th><th data-field="Updated">Updated</th><th data-field="ID PPT">ID PPT</th><th data-field="Nama Pemohon">Nama Pemohon</th><th data-field="Nama Program">Nama Program</th><th data-field="Tahap">Tahap</th><th data-field="Status PP PPT">Status PP PPT</th><th data-field="Catatan PP">Catatan PP</th><th data-field="Nama PP-PPT">Nama PP-PPT</th><th data-field="Pegawai Bertugas">Pegawai Bertugas</th></tr></thead><tbody data-draw="t02"></tbody></table></div></div>
+<div data-tab-panel="03" hidden><div class="tw tall"><table class="rk" data-source="s03" data-row-key="Bil"><thead><tr><th data-field="Bil">Bil</th><th data-field="Tarikh Mohon">Tarikh Mohon</th><th data-field="Negeri">Negeri</th><th data-field="Saluran Permohonan">Saluran Permohonan</th><th data-field="ID PPT">ID PPT</th><th data-field="Nama Pemohon">Nama Pemohon</th><th data-field="Nama Program">Nama Program</th><th data-field="Tahap">Tahap</th><th data-field="Status PP">Status PP</th><th data-field="Status PPL PPT">Status PPL PPT</th><th data-field="Persijilan">Persijilan</th><th data-field="Nama PP-PPT">Nama PP-PPT</th><th data-field="Nama PPL-PPT">Nama PPL-PPT</th></tr></thead><tbody data-draw="t03"></tbody></table></div></div>
+<div data-tab-panel="04" hidden><div class="tw tall"><table class="rk" data-source="s04" data-row-key="Bil"><thead><tr><th data-field="Bil">Bil</th><th data-field="Tarikh Mohon">Tarikh Mohon</th><th data-field="Negeri">Negeri</th><th data-field="Saluran Permohonan">Saluran Permohonan</th><th data-field="ID PPT">ID PPT</th><th data-field="Nama Pemohon">Nama Pemohon</th><th data-field="Nama Program">Nama Program</th><th data-field="Tahap">Tahap</th><th data-field="Status Bayaran">Status Bayaran</th><th data-field="Status PP">Status PP</th><th data-field="Status PP PPT">Status PP PPT</th><th data-field="Nama PP-PPT">Nama PP-PPT</th></tr></thead><tbody data-draw="t04"></tbody></table></div></div>
+<div data-tab-panel="04B" hidden><div class="tw tall"><table class="rk" data-source="s04b" data-row-key="Bil"><thead><tr><th data-field="Bil">Bil</th><th data-field="Tarikh Mohon">Tarikh Mohon</th><th data-field="Negeri">Negeri</th><th data-field="Saluran Permohonan">Saluran Permohonan</th><th data-field="ID PPT">ID PPT</th><th data-field="Nama Pemohon">Nama Pemohon</th><th data-field="Nama Program">Nama Program</th><th data-field="Tahap">Tahap</th><th data-field="Status PP">Status PP</th><th data-field="Status PP PPT">Status PP PPT</th><th data-field="Nama PP-PPT">Nama PP-PPT</th></tr></thead><tbody data-draw="t04B"></tbody></table></div></div>
+<div data-tab-panel="05" hidden><div class="tw tall"><table class="rk" data-source="s05" data-row-key="Bil"><thead><tr><th data-field="Bil">Bil</th><th data-field="Tarikh Mohon">Tarikh Mohon</th><th data-field="Negeri">Negeri</th><th data-field="Saluran Permohonan">Saluran Permohonan</th><th data-field="ID PPT">ID PPT</th><th data-field="Nama Pemohon">Nama Pemohon</th><th data-field="Nama Program">Nama Program</th><th data-field="Kod Program">Kod Program</th><th data-field="Tahap">Tahap</th><th data-field="Kaedah Penilaian">Kaedah Penilaian</th><th data-field="Status Bayaran">Status Bayaran</th><th data-field="Status PP PPT">Status PP PPT</th><th data-field="Status PPL PPT">Status PPL PPT</th><th data-field="Persijilan">Persijilan</th></tr></thead><tbody data-draw="t05"></tbody></table></div></div></section>
+<details id="nota"><summary>Nota data</summary><p class="sub">Sumber: 5 fail dalam folder Backlogs 2026 - MySPIKE V1, disalin ke Google Sheet tanpa No. KP, emel, no. telefon, username dan password. Sheet itu dijana semula setiap hari kira-kira 7.30 pagi dan 5.30 petang; dashboard ini membacanya setiap kali dibuka atau dimuat semula. Jumlah backlog = 01 + 02 + 03 + 04 + 05 (04B ialah subset 04 dan tidak dikira dua kali). 7 ID PPT dalam 01 (User Testing) turut ada dalam 03/04.</p></details>
+</div>
+<script>
+// ---------- helpers (dikongsi) ----------
+window.bk = {
+  up: (s) => String(s || '').trim().toUpperCase(),
+  pct: (n, d) => (d ? (Math.round((n / d) * 1000) / 10).toFixed(1) : '0.0') + '%',
+  block(blok, rows, keyFn, o = {}) {
+    const m = new Map();
+    (o.fixed || []).forEach((k) => m.set(k, 0));
+    rows.forEach((r) => { const k = keyFn(r); if (k == null || k === '') return; m.set(k, (m.get(k) || 0) + 1); });
+    let arr = [...m];
+    if (!o.keepOrder) arr.sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+    if (o.last) arr = arr.filter(([k]) => !o.last.includes(k)).concat(arr.filter(([k]) => o.last.includes(k)));
+    if (o.top) arr = arr.slice(0, o.top);
+    const d = o.denom != null ? o.denom : rows.length;
+    return arr.map(([k, v]) => ({Blok: blok, Kategori: k, Bil: v, Peratus: bk.pct(v, d), Nota: ''}));
+  },
+  row: (blok, kat, v, d, nota) => ({Blok: blok, Kategori: kat, Bil: v, Peratus: bk.pct(v, d), Nota: nota || ''}),
+  kpi: (kat, v, d, nota) => ({Blok: 'KPI', Kategori: kat, Bil: v, Peratus: bk.pct(v, d), Nota: nota != null ? nota : bk.pct(v, d) + ' daripada jumlah'}),
+  date: (s) => { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null; },
+  days: (s) => { const d = bk.date(s); return d ? Math.floor((Date.now() - d.getTime()) / 86400000) : null; },
+  year: (s) => { const m = String(s || '').match(/(19|20)\d{2}/); return m ? m[0] : null; },
+  tempohTahun(r) {
+    const d = bk.days(r['Tarikh Mohon']); if (d == null) return null; const y = d / 365.25;
+    return y < 1 ? '< 1 tahun' : y < 2 ? '1 – 2 tahun' : y < 4 ? '2 – 4 tahun' : y < 6 ? '4 – 6 tahun' : '6 tahun ke atas';
+  },
+  tempohHari(r) {
+    const d = bk.days(r['Tarikh Mohon']); if (d == null) return null;
+    return d < 30 ? '< 30 hari' : d < 60 ? '30 – 59 hari' : d < 90 ? '60 – 89 hari' : d < 180 ? '90 – 179 hari' : d < 365 ? '180 – 364 hari' : '365 hari ke atas';
+  },
+  trend(blok, rows) {
+    const ys = rows.map((r) => bk.year(r['Tarikh Mohon'])).filter(Boolean).map(Number);
+    if (!ys.length) return [];
+    const fixed = []; for (let y = Math.min(...ys); y <= Math.max(...ys); y++) fixed.push(String(y));
+    return bk.block(blok, rows, (r) => bk.year(r['Tarikh Mohon']), {fixed, keepOrder: true});
+  },
+};
+window.BK_TAHUN = ['< 1 tahun', '1 – 2 tahun', '2 – 4 tahun', '4 – 6 tahun', '6 tahun ke atas'];
+
+// ---------- loaders ----------
+const SHEET_LOADER = {
+  description: 'Baris pertama julat ialah tajuk lajur; setiap baris seterusnya yang tidak kosong menjadi satu rekod.',
+  fn: ({answer}) => {
+    const a = (answer && answer.content) ? answer.content : answer;
+    if (!a || !Array.isArray(a.values)) throw new Error((a && a.error && (a.error.message || a.error)) || 'Tiada nilai dalam jawapan Google Sheets');
+    const [head, ...body] = a.values;
+    const columns = head.map((h) => String(h).trim());
+    const rows = body.filter((r) => r.some((c) => String(c).trim() !== '')).map((r) => {
+      const o = {}; columns.forEach((c, i) => { o[c] = r[i] == null ? '' : String(r[i]).trim(); }); return o;
+    });
+    return {columns, rows};
+  },
+};
+['s01', 's02', 's03', 's04', 's04b', 's05'].forEach((id) => dash.loader(id, SHEET_LOADER));
+
+// ---------- RINGKASAN ----------
+window.bkKhas = (r) => /khas/i.test(r['Saluran Permohonan'] || '');
+window.bkBiasa = (r) => /biasa/i.test(r['Saluran Permohonan'] || '');
+dash.calc('peringkat', {
+  title: 'Rekod setiap peringkat flow', description: 'Bilangan rekod dalam setiap tab (01, 02, 03, 04, 04B, 05), dengan pecahan saluran. Saluran yang mengandungi "Khas" dikira Lantikan Khas.',
+  inputs: ['s01', 's02', 's03', 's04', 's04b', 's05'],
+  fn: (s01, s02, s03, s04, s04b, s05) => [['01', '01 User Testing', s01], ['02', '02 PP Mohon PPL (Belum Terampil)', s02], ['03', '03 PP Mohon PPL (Terampil)', s03], ['04', '04 PP Mohon PPL (Belum Nilai)', s04], ['04B', '04B PP Mohon PPL (Terima Tugasan)', s04b], ['05', '05 Sah Bayar', s05]]
+    .map(([Kod, Peringkat, rows]) => ({Kod, Peringkat, Jumlah: rows.length,
+      'Lantikan Khas': rows.filter(bkKhas).length,
+      'Biasa JPK': rows.filter(bkBiasa).length,
+      'Tiada Saluran': rows.filter((r) => !bkKhas(r) && !bkBiasa(r)).length})),
+});
+dash.calc('jumlah_backlog', {
+  title: 'Jumlah backlog (01–05)', description: 'Jumlah rekod 01 + 02 + 03 + 04 + 05; 04B tidak dikira kerana ia subset 04.',
+  inputs: ['s01', 's02', 's03', 's04', 's05'],
+  fn: (s01, s02, s03, s04, s05) => s01.length + s02.length + s03.length + s04.length + s05.length,
+});
+dash.calc('id_unik', {
+  title: 'ID PPT unik (01–05)', description: 'Bilangan ID PPT berbeza dalam 01–05 (04B termasuk dalam 04), dan berapa ID muncul dalam lebih daripada satu peringkat.',
+  inputs: ['s01', 's02', 's03', 's04', 's05'],
+  fn: (s01, s02, s03, s04, s05) => {
+    const m = new Map();
+    [['01', s01], ['02', s02], ['03', s03], ['04', s04], ['05', s05]].forEach(([k, rows]) => rows.forEach((r) => {
+      const id = r['ID PPT']; if (!id) return; if (!m.has(id)) m.set(id, new Set()); m.get(id).add(k);
+    }));
+    const dup = [...m.values()].filter((s) => s.size > 1).length;
+    return [{Perkara: 'ID PPT unik', Bil: m.size}, {Perkara: 'ID dalam lebih satu peringkat', Bil: dup}];
+  },
+});
+dash.calc('ikut_negeri', {
+  title: 'Backlog mengikut negeri', description: 'Rekod 01–05 bagi setiap negeri (04B termasuk dalam 04).',
+  inputs: ['s01', 's02', 's03', 's04', 's05'],
+  fn: (s01, s02, s03, s04, s05) => {
+    const m = new Map();
+    [['01', s01], ['02', s02], ['03', s03], ['04', s04], ['05', s05]].forEach(([k, rows]) => rows.forEach((r) => {
+      const n = r['Negeri'] || '(Tiada negeri)';
+      if (!m.has(n)) m.set(n, {Negeri: n, '01': 0, '02': 0, '03': 0, '04': 0, '05': 0, Jumlah: 0});
+      m.get(n)[k] += 1; m.get(n).Jumlah += 1;
+    }));
+    return [...m.values()].sort((a, b) => b.Jumlah - a.Jumlah);
+  },
+});
+dash.calc('ikut_tahun', {
+  title: 'Backlog mengikut tahun mohon', description: 'Rekod 01–05 mengikut tahun dalam Tarikh Mohon (04B termasuk dalam 04).',
+  inputs: ['s01', 's02', 's03', 's04', 's05'],
+  fn: (s01, s02, s03, s04, s05) => {
+    const m = new Map();
+    [['01', s01], ['02', s02], ['03', s03], ['04', s04], ['05', s05]].forEach(([k, rows]) => rows.forEach((r) => {
+      const y = ((r['Tarikh Mohon'] || '').match(/(19|20)\d{2}/) || ['Tiada tarikh'])[0];
+      if (!m.has(y)) m.set(y, {Tahun: y, '01': 0, '02': 0, '03': 0, '04': 0, '05': 0, Jumlah: 0});
+      m.get(y)[k] += 1; m.get(y).Jumlah += 1;
+    }));
+    return [...m.values()].sort((a, b) => String(a.Tahun).localeCompare(String(b.Tahun)));
+  },
+});
+
+dash.calc('flow_semua', {
+  title: 'Aliran permohonan (flow) – keseluruhan data',
+  description: 'Bilangan rekod 01–05 mengikut Flow Permohonan (04B termasuk dalam 04). Selesai = UPDATED PP/PPT berstatus SELESAI; Belum Selesai = status lain yang dipilih (rekod tanpa status tidak dikira). Fail 02 dan 05 tiada lajur Flow dalam sumber, jadi diisi "Penilaian PP-PPT (Belum Terampil)" dan "Sah Bayaran".',
+  inputs: ['s01', 's02', 's03', 's04', 's05'],
+  fn: (s01, s02, s03, s04, s05) => {
+    const all = [].concat(s01, s02, s03, s04, s05);
+    const key = (r) => r['Flow Permohonan'] || '(Tiada maklumat)';
+    return bk.block('ALIRAN PERMOHONAN (FLOW) – KESELURUHAN', all, key).map((o) => {
+      const up = all.filter((r) => key(r) === o.Kategori).map((r) => bk.up(r['Updated']));
+      o.Selesai = up.filter((u) => u === 'SELESAI').length;
+      o['Belum Selesai'] = up.filter((u) => u && u !== 'SELESAI').length;
+      return o;
+    });
+  },
+});
+dash.calc('ringkasan_peringkat', {
+  title: 'Ringkasan backlog mengikut peringkat',
+  description: 'Bagi setiap peringkat: jumlah rekod, bahagian daripada backlog, saluran, belum bayar, PPL belum ditugaskan, menunggu lebih 4 tahun (dari Tarikh Mohon), umur median dan belum JPP. Baris JUMLAH = 01–05; 04B ialah subset 04 dan tidak dicampur.',
+  inputs: ['s01', 's02', 's03', 's04', 's04b', 's05'],
+  fn: (s01, s02, s03, s04, s04b, s05) => {
+    const total = s01.length + s02.length + s03.length + s04.length + s05.length;
+    const med = (a) => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+    const row = (Peringkat, rows) => {
+      const yrs = rows.map((r) => bk.days(r['Tarikh Mohon'])).filter((d) => d != null).map((d) => d / 365.25);
+      const m = med(yrs);
+      return {
+        Peringkat,
+        'Jumlah Rekod': rows.length,
+        '% Backlog': bk.pct(rows.length, total),
+        'Lantikan Khas': rows.filter(bkKhas).length,
+        'Biasa JPK': rows.filter(bkBiasa).length,
+        'Belum Bayar': rows.filter((r) => r['Status Bayaran'] && r['Status Bayaran'] !== 'Telah Dibayar').length,
+        'PPL Belum Ditugaskan': rows.filter((r) => !r['Nama PPL-PPT']).length,
+        _bt: rows === s02,
+        'Menunggu > 4 Tahun': yrs.filter((y) => y >= 4).length,
+        'Umur Median (Tahun)': m == null ? '-' : m.toFixed(1),
+        'Belum JPP': rows.filter((r) => r['Persijilan'] === 'Belum JPP').length,
+      };
+    };
+    const out = [
+      row('01 User Testing', s01),
+      row('02 PP Mohon PPL (Belum Terampil)', s02),
+      row('03 PP Mohon PPL (Terampil)', s03),
+      row('04 PP Mohon PPL (Belum Nilai)', s04),
+      row('04B PP Mohon PPL (Terima Tugasan) – subset 04', s04b),
+      row('05 Sah Bayar', s05),
+    ];
+    const tot = row('JUMLAH', [].concat(s01, s02, s03, s04, s05));
+    tot['% Backlog'] = '100.0%';
+    tot['PPL Belum Ditugaskan'] -= s02.filter((r) => !r['Nama PPL-PPT']).length;
+    out.forEach((o) => { if (o._bt) o['PPL Belum Ditugaskan'] = '- (tidak berkaitan)'; delete o._bt; });
+    delete tot._bt;
+    out[4]['% Backlog'] = bk.pct(s04b.length, total) + ' (dalam 04)';
+    return out.concat([tot]);
+  },
+});
+dash.calc('peringkat_ringkas', {
+  title: 'Ringkasan backlog mengikut peringkat',
+  description: 'Bilangan rekod setiap peringkat 01–05 dan peratus daripada jumlah backlog. Selesai = lajur UPDATED PP/PPT berstatus SELESAI; Belum Selesai = status lain yang dipilih (rekod tanpa status tidak dikira). 04B tidak dimasukkan kerana ia sebahagian daripada 04.',
+  inputs: ['s01', 's02', 's03', 's04', 's05'],
+  fn: (s01, s02, s03, s04, s05) => {
+    const all = [['01 User Testing', s01], ['02 PP Mohon PPL (Belum Terampil)', s02], ['03 PP Mohon PPL (Terampil)', s03], ['04 PP Mohon PPL (Belum Nilai)', s04], ['05 Sah Bayar', s05]];
+    const n = all.reduce((t, [, r]) => t + r.length, 0);
+    return all.map(([k, r]) => {
+      const o = bk.row('RINGKASAN BACKLOG MENGIKUT PERINGKAT', k, r.length, n);
+      const up = r.map((x) => bk.up(x['Updated']));
+      o.Selesai = up.filter((u) => u === 'SELESAI').length;
+      o['Belum Selesai'] = up.filter((u) => u && u !== 'SELESAI').length;
+      return o;
+    });
+  },
+});
+dash.calc('fakta_utama', {
+  title: 'Fakta utama backlog',
+  description: 'Angka utama untuk pembentangan, dikira daripada jumlah backlog 01–05 (04B termasuk dalam 04).',
+  inputs: ['s01', 's02', 's03', 's04', 's05'],
+  fn: (s01, s02, s03, s04, s05) => {
+    const all = [].concat(s01, s02, s03, s04, s05);
+    const n = all.length;
+    const yrs = all.map((r) => bk.days(r['Tarikh Mohon'])).filter((d) => d != null).map((d) => d / 365.25);
+    const lama = yrs.filter((y) => y >= 4).length;
+    const noPPL = [].concat(s03, s04).filter((r) => !r['Nama PPL-PPT']).length;
+    const jpp = all.filter((r) => r['Persijilan'] === 'Belum JPP').length;
+    const bt = s02.length;
+    const sedia = s03.length + s04.length;
+    return [
+      {Fakta: 'Jumlah backlog', Bil: n, Peratus: '100.0%', Asas: 'rekod dalam 01–05'},
+      {Fakta: 'Menunggu lebih 4 tahun', Bil: lama, Peratus: bk.pct(lama, n), Asas: 'daripada backlog, dikira dari tarikh mohon'},
+      {Fakta: 'Belum terampil (02)', Bil: bt, Peratus: bk.pct(bt, n), Asas: 'daripada backlog, perlu tindakan PP-PPT'},
+      {Fakta: 'Menunggu tindakan PPL (03 + 04)', Bil: sedia, Peratus: bk.pct(sedia, n), Asas: 'daripada backlog'},
+      {Fakta: 'PPL belum ditugaskan (03 + 04)', Bil: noPPL, Peratus: bk.pct(noPPL, sedia), Asas: 'daripada rekod 03 + 04'},
+      {Fakta: 'Belum JPP', Bil: jpp, Peratus: bk.pct(jpp, n), Asas: 'daripada backlog'},
+    ];
+  },
+});
+
+// ---------- 01 USER TESTING (V1) ----------
+dash.calc('d01', {
+  title: '01 · Dashboard Calon Ujian (User Testing) V1',
+  description: 'Kiraan seperti tab Dashboard fail 01, daripada tab V1 sahaja. Belum dinilai = Status PPL PPT "Belum Verifikasi".',
+  inputs: ['s01'],
+  fn: (s01) => {
+    const n = s01.length;
+    const belum = s01.filter((r) => r['Status PPL PPT'] === 'Belum Verifikasi');
+    const c = (f) => s01.filter(f).length;
+    const tiadaPPL = c((r) => !r['Nama PPL-PPT']);
+    const out = [
+      bk.kpi('JUMLAH CALON UJIAN', n, n, 'Calon V1 (tab V1 - 2. USER TEST)'),
+      bk.kpi('SUDAH BAYAR', c((r) => r['Status Bayaran'] === 'Telah Dibayar'), n),
+      bk.kpi('DALAM PROSES PERSIJILAN', c((r) => r['Flow Permohonan'] === 'Dalam Proses Persijilan'), n),
+      bk.kpi('BELUM DINILAI', belum.length, n),
+      bk.kpi('TERAMPIL (VERIFIKASI)', c((r) => r['Status PPL PPT'] === 'Terampil'), n),
+      bk.kpi('PPL BELUM DITUGASKAN', tiadaPPL, n, bk.pct(tiadaPPL, n) + ' tiada nama PPL'),
+      bk.kpi('PPL BELUM TERIMA / TOLAK', c((r) => /belum terima|tolak/i.test(r['Status PPL'])), n),
+      bk.kpi('BELUM JPP', c((r) => r['Persijilan'] === 'Belum JPP'), n, bk.pct(c((r) => r['Persijilan'] === 'Belum JPP'), n) + ' menunggu JPP'),
+    ];
+    const port = c((r) => r['Kaedah Penilaian'] === 'Portfolio'), amali = c((r) => r['Kaedah Penilaian'] === 'Amali');
+    return out.concat(
+      bk.block('KEPUTUSAN VERIFIKASI PPL', s01, (r) => r['Status PPL PPT'] === 'Belum Verifikasi' ? 'BELUM NILAI' : bk.up(r['Status PPL PPT']) || '(TIADA MAKLUMAT)'),
+      bk.block('STATUS PENUGASAN PPL', s01, (r) => r['Status PPL'] || 'Tiada Penugasan (-)'),
+      bk.block('KEPUTUSAN JPP', s01, (r) => bk.up(r['Persijilan']) || '(TIADA MAKLUMAT)'),
+      bk.block('TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)', belum, bk.tempohHari, {fixed: ['< 30 hari', '30 – 59 hari', '60 – 89 hari', '90 – 179 hari', '180 – 364 hari', '365 hari ke atas'], keepOrder: true}),
+      bk.block('CALON MENGIKUT TAHAP', s01, (r) => /^\d$/.test(r['Tahap']) ? 'Tahap ' + r['Tahap'] : 'Tiada Tahap', {fixed: ['Tahap 0', 'Tahap 1', 'Tahap 2', 'Tahap 3', 'Tahap 4', 'Tahap 5'], keepOrder: true}),
+      [bk.row('KAEDAH PENILAIAN & PERSIJILAN', 'Penilaian – Portfolio', port, n), bk.row('KAEDAH PENILAIAN & PERSIJILAN', 'Penilaian – Amali', amali, n),
+        bk.row('KAEDAH PENILAIAN & PERSIJILAN', 'Persijilan – Mengikut Tahap (MT)', c((r) => /\(MT\)/.test(r['Kaedah Persijilan'])), n),
+        bk.row('KAEDAH PENILAIAN & PERSIJILAN', 'Persijilan – Single Tier (ST)', c((r) => /\(ST\)/.test(r['Kaedah Persijilan'])), n),
+        bk.row('KAEDAH PENILAIAN & PERSIJILAN', 'Persijilan – Micro Credential (MC)', c((r) => /\(MC\)/.test(r['Kaedah Persijilan'])), n)],
+      [bk.row('STATUS BAYARAN', 'Bayaran – Sudah Bayar', c((r) => r['Status Bayaran'] === 'Telah Dibayar'), n),
+        bk.row('STATUS BAYARAN', 'Bayaran – Belum Bayar', c((r) => r['Status Bayaran'] !== 'Telah Dibayar'), n)],
+      bk.block('CALON MENGIKUT NEGERI', s01, (r) => r['Negeri'] || '(TIADA MAKLUMAT)'),
+      bk.trend('TREND TAHUNAN (TARIKH MOHON)', s01),
+      bk.block('10 PROGRAM TERTINGGI', s01, (r) => bk.up(r['Nama Program']), {top: 10}),
+      bk.block('10 PP-PPT TERTINGGI', s01, (r) => bk.up(r['Nama PP-PPT']), {top: 10}),
+      bk.block('PPL DENGAN BEBAN BELUM DINILAI TERTINGGI', belum, (r) => r['Nama PPL-PPT'] || null, {top: 10}),
+      bk.block('PROGRAM DENGAN BACKLOG BELUM DINILAI TERTINGGI', belum, (r) => bk.up(r['Nama Program']), {top: 10}),
+    );
+  },
+});
+
+// ---------- 02 CALON BELUM TERAMPIL ----------
+window.bkCat02 = (s) => {
+  const v = String(s || '').toLowerCase();
+  if (v.includes('tarik diri')) return 'Tarik Diri';
+  if (v.includes('tidak berminat')) return 'Tidak Berminat';
+  if (v.includes('portfolio')) return 'Tiada Portfolio';
+  if (v.includes('dihubungi')) return 'Tidak Dapat Dihubungi';
+  if (v.includes('belum terampil')) return 'Belum Terampil';
+  return s || '(Tiada maklumat)';
+};
+window.BK_UPD02 = ['LOGIN PP - MOHON PPL', 'TINDAKAN PP', 'BANTUAN IT', 'IT MOHON PPL - PP EXPIRED', 'TINDAKAN UNIT SIJIL', 'SELESAI', 'VERIFIKASI PPL (TINDAKAN PPL)', 'SEMAKAN DO - TIADA PAPARAN NO.BATCH', 'DO - COMPLETE CYCLE'];
+dash.calc('d02', {
+  title: '02 · Dashboard PP Mohon PPL (Belum Terampil)',
+  description: 'Kiraan seperti tab Dashboard fail 02: status PP PPT, tugasan pegawai (UPDATED PPT) dan negeri.',
+  inputs: ['s02'],
+  fn: (s02) => {
+    const n = s02.length;
+    const cat = (st) => s02.filter((r) => bkCat02(r['Status PP PPT']) === st).length;
+    const upd = s02.filter((r) => r['Updated']);
+    const statuses = new Set(s02.map((r) => r['Status PP PPT']).filter(Boolean));
+    const updSet = new Set(upd.map((r) => bk.up(r['Updated'])));
+    const u = (k) => upd.filter((r) => bk.up(r['Updated']) === k).length;
+    return [
+      bk.kpi('JUMLAH CALON', n, n, statuses.size + ' status PP PPT'),
+      bk.kpi('BELUM TERAMPIL', cat('Belum Terampil'), n),
+      bk.kpi('CALON TARIK DIRI', cat('Tarik Diri'), n),
+      bk.kpi('CALON TIDAK BERMINAT', cat('Tidak Berminat'), n),
+      bk.kpi('CALON TIDAK MEMBANGUNKAN PORTFOLIO', cat('Tiada Portfolio'), n),
+      bk.kpi('TIDAK DAPAT DIHUBUNGI & MELEBIHI TEMPOH KAUNSELING', cat('Tidak Dapat Dihubungi'), n),
+      bk.kpi('UPDATED PPT / JUMLAH KESELURUHAN', upd.length, n, updSet.size + ' status · ' + bk.pct(upd.length, n) + ' daripada ' + n + ' calon'),
+      ...['LOGIN PP - MOHON PPL', 'SELESAI', 'BANTUAN IT', 'IT MOHON PPL - PP EXPIRED', 'SEMAKAN DO - TIADA PAPARAN NO.BATCH', 'TINDAKAN PP', 'TINDAKAN UNIT SIJIL', 'DO - COMPLETE CYCLE'].map((k) => bk.kpi(k, u(k), n)),
+    ].concat(
+      bk.block('STATUS UPDATED PPT', upd, (r) => bk.up(r['Updated'])),
+      bk.block('STATUS PP PPT', s02, (r) => bkCat02(r['Status PP PPT'])),
+      bk.block('JUMLAH CALON MENGIKUT NEGERI', s02, (r) => r['Negeri'] || '(TIADA MAKLUMAT)'),
+      [bk.row('KATEGORI UPDATED', 'Sudah Updated', upd.length, n), bk.row('KATEGORI UPDATED', 'Belum Updated', n - upd.length, n)],
+    );
+  },
+});
+dash.calc('d02_pegawai', {
+  title: '02 · Ringkasan pegawai (tugasan DO)',
+  description: 'Bagi setiap pegawai bertugas: jumlah calon, pecahan UPDATED PPT, jumlah sudah/belum updated dan negeri yang diagihkan.',
+  inputs: ['s02'],
+  fn: (s02) => {
+    const ORDER = ['IELIZA', 'AZIMIN', 'YUSNI AMIR', 'LIYANA', 'HADA', 'FAIRUZ', 'SUZANA', 'BIZAI', 'ROHAIZAT', 'DELL', 'NORIYAH', 'MUNIRAH'];
+    const STAT = BK_UPD02;
+    const m = new Map();
+    const mk = (p) => { const o = {Pegawai: p, 'Jumlah Keseluruhan': 0}; STAT.forEach((s) => { o[s] = 0; }); o['Jumlah Updated'] = 0; o['Belum Updated'] = 0; o._neg = new Map(); return o; };
+    s02.forEach((r) => {
+      const p = r['Pegawai Bertugas'] || '(Belum diagih)';
+      if (!m.has(p)) m.set(p, mk(p));
+      const o = m.get(p); o['Jumlah Keseluruhan'] += 1;
+      const up = bk.up(r['Updated']);
+      if (up) { o['Jumlah Updated'] += 1; if (STAT.includes(up)) o[up] += 1; } else o['Belum Updated'] += 1;
+      const ng = r['Negeri'] || '-'; o._neg.set(ng, (o._neg.get(ng) || 0) + 1);
+    });
+    const rows = [...m.values()].sort((a, b) => {
+      const ia = ORDER.indexOf(a.Pegawai), ib = ORDER.indexOf(b.Pegawai);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.Pegawai.localeCompare(b.Pegawai);
+    });
+    const tot = mk('JUMLAH');
+    rows.forEach((o) => {
+      ['Jumlah Keseluruhan', ...STAT, 'Jumlah Updated', 'Belum Updated'].forEach((k) => { tot[k] += o[k]; });
+      o.Negeri = [...o._neg].sort((a, b) => b[1] - a[1]).map(([k, v]) => k + ' (' + v + ')').join(', ');
+      delete o._neg;
+    });
+    tot.Negeri = ''; delete tot._neg;
+    return rows.concat([tot]);
+  },
+});
+dash.calc('d02_negeri', {
+  title: '02 · Status PP PPT mengikut negeri',
+  description: 'Bilangan calon bagi setiap kategori Status PP PPT di setiap negeri, dan peratus Belum Terampil.',
+  inputs: ['s02'],
+  fn: (s02) => {
+    const K = ['Belum Terampil', 'Tarik Diri', 'Tidak Berminat', 'Tiada Portfolio', 'Tidak Dapat Dihubungi'];
+    const m = new Map();
+    const mk = (n) => { const o = {Negeri: n}; K.forEach((k) => { o[k] = 0; }); o.Jumlah = 0; return o; };
+    s02.forEach((r) => {
+      const n = r['Negeri'] || '(TIADA MAKLUMAT)';
+      if (!m.has(n)) m.set(n, mk(n));
+      const o = m.get(n); const c = bkCat02(r['Status PP PPT']);
+      if (K.includes(c)) o[c] += 1; o.Jumlah += 1;
+    });
+    const rows = [...m.values()].sort((a, b) => b.Jumlah - a.Jumlah || a.Negeri.localeCompare(b.Negeri));
+    const tot = mk('JUMLAH');
+    rows.forEach((o) => { K.forEach((k) => { tot[k] += o[k]; }); tot.Jumlah += o.Jumlah; o['% Belum Terampil'] = bk.pct(o['Belum Terampil'], o.Jumlah); });
+    tot['% Belum Terampil'] = bk.pct(tot['Belum Terampil'], tot.Jumlah);
+    return rows.concat([tot]);
+  },
+});
+
+// ---------- 03 PP TERAMPIL (MOHON PPL) ----------
+dash.calc('d03', {
+  title: '03 · Dashboard PP Mohon PPL (Terampil)',
+  description: 'Kiraan seperti tab DASHBOARD fail 03. Tempoh menunggu hanya untuk calon yang belum ada nama PPL-PPT.',
+  inputs: ['s03'],
+  fn: (s03) => {
+    const n = s03.length;
+    const c = (f) => s03.filter(f).length;
+    const noPPL = s03.filter((r) => !r['Nama PPL-PPT']);
+    const st = (k) => c((r) => bk.up(r['Status PPL PPT']).replace(/\s+/g, '') === k.replace(/\s+/g, ''));
+    const out = [
+      bk.kpi('JUMLAH PERMOHONAN', n, n, 'Calon Terampil & Amali'),
+      bk.kpi('PPL BELUM DITUGASKAN', noPPL.length, n, bk.pct(noPPL.length, n) + ' tiada nama PPL'),
+      bk.kpi('PPL SUDAH DITUGASKAN', n - noPPL.length, n, bk.pct(n - noPPL.length, n) + ' sudah ada nama PPL'),
+      ...['TANGGUH', 'GAGAL (TIDAK HADIR)', 'BELUM TERAMPIL', 'TERAMPIL', 'TERAMPIL CU', 'BELUM VERIFIKASI'].map((k) => bk.kpi(k, st(k), n)),
+    ];
+    const UPD = ['IT - TIADA NO. BATCH PPL', 'LOGIN PP - MOHON PPL', 'SEMAKAN DO - TIADA PAPARAN NO.BATCH', 'SELESAI', 'TINDAKAN UNIT SIJIL', 'TINDAKAN PP', 'IT MOHON PPL - PP EXPIRED', 'VERIFIKASI PPL (TINDAKAN PPL)', 'DO - COMPLETE CYCLE', 'IT - PAGE RALAT'];
+    return out.concat(
+      bk.block('STATUS PP', s03, (r) => bk.up(r['Status PP']) || '(TIADA MAKLUMAT)'),
+      bk.block('UPDATED PPT', s03, (r) => bk.up(r['Updated']) || null, {fixed: UPD, keepOrder: true, denom: n}),
+      bk.block('TEMPOH MENUNGGU PP MOHON PPL', noPPL, bk.tempohTahun, {fixed: BK_TAHUN, keepOrder: true}),
+      bk.block('PERMOHONAN MENGIKUT TAHAP', s03, (r) => /^\d$/.test(r['Tahap']) ? 'Tahap ' + r['Tahap'] : 'TIADA TAHAP', {fixed: ['Tahap 1', 'Tahap 2', 'Tahap 3', 'Tahap 4', 'Tahap 5', 'TIADA TAHAP'], keepOrder: true}),
+      bk.block('KAEDAH PENILAIAN', s03, (r) => bk.up(r['Kaedah Penilaian']) || '(TIADA MAKLUMAT)'),
+      bk.block('KAEDAH PERSIJILAN', s03, (r) => bk.up(r['Kaedah Persijilan']) || '(TIADA MAKLUMAT)'),
+      bk.block('PERMOHONAN MENGIKUT NEGERI', s03, (r) => r['Negeri'] || '(TIADA MAKLUMAT)'),
+      bk.trend('TREND TAHUNAN (TAHUN MOHON)', s03),
+      bk.block('SALURAN PERMOHONAN', s03, (r) => bk.up(r['Saluran Permohonan']) || '(TIADA MAKLUMAT)'),
+      bk.block('STATUS BAYARAN', s03, (r) => bk.up(r['Status Bayaran']) || '(TIADA MAKLUMAT)'),
+      bk.block('10 PROGRAM TERTINGGI', s03, (r) => bk.up(r['Nama Program']), {top: 10}),
+      bk.block('10 PP-PPT DENGAN BILANGAN CALON TERTINGGI', s03, (r) => bk.up(r['Nama PP-PPT']), {top: 10}),
+      bk.block('10 PUSAT AMALI TERTINGGI', s03, (r) => bk.up(r['Pusat Amali']), {top: 10, denom: n}),
+      bk.block('10 PPL-PPT DENGAN BILANGAN CALON TERTINGGI', s03, (r) => bk.up(r['Nama PPL-PPT']), {top: 10, denom: n}),
+    );
+  },
+});
+
+// ---------- 04 PP BELUM NILAI (MOHON PPL) ----------
+window.bkSp04 = (r) => String(r['Status PP'] || '').trim() || 'Tiada Status (kosong)';
+window.bkCalc04 = (s04) => {
+    const n = s04.length;
+    const c = (f) => s04.filter(f).length;
+    const terima = s04.filter((r) => bkSp04(r) === 'Terima');
+    const amali = s04.filter((r) => r['Pusat Amali']);
+    const jpp = c((r) => r['Persijilan'] === 'Belum JPP');
+    const noPPL = c((r) => !r['Nama PPL-PPT']);
+    const K = 'KAEDAH PENILAIAN & PERSIJILAN', S = 'SEMAKAN STATUS PROSES';
+    return [
+      bk.kpi('JUMLAH PP BELUM NILAI', n, n, 'Semua PP belum nilai (mohon PPL)'),
+      bk.kpi('STATUS PP: TERIMA', terima.length, n),
+      bk.kpi('STATUS PP: SELESAI PP', c((r) => bkSp04(r) === 'Selesai PP'), n),
+      bk.kpi('PPL BELUM DITUGASKAN', noPPL, n, bk.pct(noPPL, n) + ' tiada nama PPL'),
+      bk.kpi('BAYARAN BELUM DITERIMA', c((r) => r['Status Bayaran'] === 'Bayaran Belum Diterima'), n),
+      bk.kpi('BELUM JPP', jpp, n, bk.pct(jpp, n) + ' menunggu JPP'),
+    ].concat(
+      bk.block('STATUS PP (PEGAWAI PENILAI)', s04, bkSp04, {last: ['Tiada Status (kosong)']}),
+      bk.block('SALURAN PERMOHONAN', s04, (r) => r['Saluran Permohonan'] || '(Tiada maklumat)'),
+      [bk.row(S, 'Status PP-PPT: Belum Nilai', c((r) => r['Status PP PPT'] === 'Belum Nilai'), n),
+        bk.row(S, 'Status PPL-PPT: Belum Verifikasi', c((r) => r['Status PPL PPT'] === 'Belum Verifikasi'), n),
+        bk.row(S, 'PPL belum ditugaskan', noPPL, n),
+        bk.row(S, 'Persijilan: Belum JPP', jpp, n),
+        bk.row(S, 'Sokongan DO: Sokong', c((r) => r['Sokongan DO'] === 'Sokong'), n),
+        bk.row(S, 'Flow: Penilaian PP-PPT (Mohon PPL)', c((r) => r['Flow Permohonan'] === 'Penilaian PP-PPT (Mohon PPL)'), n)],
+      bk.block('TEMPOH MENUNGGU (DARI TARIKH MOHON)', s04, bk.tempohTahun, {fixed: BK_TAHUN, keepOrder: true}),
+      bk.block('PERMOHONAN MENGIKUT TAHAP', s04, (r) => /^\d$/.test(r['Tahap']) ? 'Tahap ' + r['Tahap'] : 'Tiada Tahap', {fixed: ['Tahap 1', 'Tahap 2', 'Tahap 3', 'Tahap 4', 'Tahap 5', 'Tiada Tahap'], keepOrder: true}),
+      [bk.row(K, 'Penilaian – Portfolio', c((r) => r['Kaedah Penilaian'] === 'Portfolio'), n),
+        bk.row(K, 'Penilaian – Amali', c((r) => r['Kaedah Penilaian'] === 'Amali'), n),
+        bk.row(K, 'Persijilan – Mengikut Tahap (MT)', c((r) => /\(MT\)/.test(r['Kaedah Persijilan'])), n),
+        bk.row(K, 'Persijilan – Single Tier (ST)', c((r) => /\(ST\)/.test(r['Kaedah Persijilan'])), n),
+        bk.row(K, 'Persijilan – Micro Credential (MC)', c((r) => /\(MC\)/.test(r['Kaedah Persijilan'])), n)],
+      bk.block('STATUS BAYARAN', s04, (r) => r['Status Bayaran'] || '(Tiada maklumat)'),
+      bk.block('PERMOHONAN MENGIKUT NEGERI', s04, (r) => r['Negeri'] || '(TIADA MAKLUMAT)'),
+      bk.trend('TREND TAHUNAN (TAHUN MOHON)', s04),
+      bk.block('10 PROGRAM TERTINGGI', s04, (r) => bk.up(r['Nama Program']), {top: 10}),
+      bk.block('10 PP-PPT DENGAN BEBAN BELUM DINILAI TERTINGGI', s04, (r) => bk.up(r['Nama PP-PPT']), {top: 10}),
+      bk.block('10 PUSAT AMALI TERTINGGI (PENILAIAN AMALI)', amali, (r) => bk.up(r['Pusat Amali']), {top: 10}),
+      bk.block('10 PROGRAM – STATUS PP TERIMA (BELUM SELESAI PP)', terima, (r) => bk.up(r['Nama Program']), {top: 10}),
+      bk.block('KEMASKINI PP (UPDATED PP)', s04, (r) => r['Updated'] || 'Belum Dikemas Kini (kosong)'),
+    );
+};
+dash.calc('d04', {
+  title: '04 · Dashboard PP Mohon PPL (Belum Nilai)',
+  description: 'Kiraan seperti tab Dashboard fail 04. Pusat Amali dikira berbanding rekod yang ada pusat amali; program Status PP Terima berbanding rekod Terima.',
+  inputs: ['s04'],
+  fn: (s04) => bkCalc04(s04),
+});
+dash.calc('d04b', {
+  title: '04B · Dashboard PP Mohon PPL (Terima Tugasan), subset 04',
+  description: 'Kiraan yang sama seperti dashboard 04, untuk rekod tab 04B (PP sudah terima tugasan, belum nilai).',
+  inputs: ['s04b'],
+  fn: (s04b) => bkCalc04(s04b),
+});
+window.bkSal04 = (s04) => {
+    const m = new Map();
+    s04.forEach((r) => {
+      const k = bkSp04(r);
+      if (!m.has(k)) m.set(k, {'Status PP': k, 'PPT - Lantikan Khas': 0, 'Biasa - PPT Melalui JPK': 0, Jumlah: 0});
+      const o = m.get(k); if (o[r['Saluran Permohonan']] != null) o[r['Saluran Permohonan']] += 1; o.Jumlah += 1;
+    });
+    const rows = [...m.values()].sort((a, b) => b.Jumlah - a.Jumlah);
+    return rows.filter((o) => o['Status PP'] !== 'Tiada Status (kosong)').concat(rows.filter((o) => o['Status PP'] === 'Tiada Status (kosong)'));
+};
+dash.calc('d04_saluran', {
+  title: '04 · Status PP mengikut saluran', description: 'Bilangan rekod bagi setiap Status PP, dipecahkan mengikut saluran permohonan.',
+  inputs: ['s04'], fn: (s04) => bkSal04(s04),
+});
+dash.calc('d04b_saluran', {
+  title: '04B · Status PP mengikut saluran', description: 'Bilangan rekod 04B bagi setiap Status PP, dipecahkan mengikut saluran permohonan.',
+  inputs: ['s04b'], fn: (s04b) => bkSal04(s04b),
+});
+
+// ---------- 05 SAH BAYAR (V1) ----------
+dash.calc('d05', {
+  title: '05 · Dashboard Calon Sah Bayaran (V1)',
+  description: 'Kiraan seperti tab Dashboard fail 05, daripada tab V1 - Sah Bayaran. Belum dinilai = Status PPL PPT "Belum Verifikasi".',
+  inputs: ['s05'],
+  fn: (s05) => {
+    const n = s05.length;
+    const c = (f) => s05.filter(f).length;
+    const belum = s05.filter((r) => r['Status PPL PPT'] === 'Belum Verifikasi');
+    const sudah = c((r) => r['Status Bayaran'] === 'Telah Dibayar');
+    const tiadaPPL = c((r) => !r['Nama PPL-PPT']);
+    const tolak = c((r) => /tolak/i.test(r['Status PPL']));
+    const jpp = c((r) => r['Persijilan'] === 'Belum JPP');
+    const K = 'KAEDAH PENILAIAN & PERSIJILAN';
+    return [
+      bk.kpi('JUMLAH CALON SAH BAYARAN', n, n, 'Tab V1 - Sah Bayaran'),
+      bk.kpi('SUDAH BAYAR (V1)', sudah, n),
+      bk.kpi('BELUM BAYAR (V1)', n - sudah, n),
+      bk.kpi('PPT MELALUI JPK', c(bkBiasa), n),
+      bk.kpi('PPT KHAS', c(bkKhas), n),
+      bk.kpi('BELUM DINILAI', belum.length, n),
+      bk.kpi('TERAMPIL (VERIFIKASI)', c((r) => r['Status PPL PPT'] === 'Terampil'), n),
+      bk.kpi('PPL BELUM DITUGASKAN', tiadaPPL, n, bk.pct(tiadaPPL, n) + ' tiada nama PPL'),
+      bk.kpi('PPL BELUM TERIMA / TOLAK', c((r) => /belum terima|tolak/i.test(r['Status PPL'])), n, tolak + ' tolak penugasan'),
+      bk.kpi('BELUM JPP', jpp, n, bk.pct(jpp, n) + ' menunggu JPP'),
+    ].concat(
+      bk.block('SALURAN PERMOHONAN', s05, (r) => r['Saluran Permohonan'] || 'Tiada Saluran / Kosong', {last: ['Tiada Saluran / Kosong']}),
+      bk.block('KEPUTUSAN VERIFIKASI PPL', s05, (r) => r['Status PPL PPT'] === 'Belum Verifikasi' ? 'Belum Verifikasi' : bk.up(r['Status PPL PPT']) || '(TIADA MAKLUMAT)', {fixed: ['Belum Verifikasi', 'TERAMPIL', 'BELUM TERAMPIL', 'TANGGUH'], keepOrder: true}),
+      bk.block('STATUS PENUGASAN PPL', s05, (r) => r['Status PPL'] || 'Tiada Penugasan (-)', {fixed: ['Tiada Penugasan (-)', 'Terima Penugasan', 'Selesai', 'Belum Terima', 'Tolak Penugasan'], keepOrder: true}),
+      bk.block('KEPUTUSAN JPP', s05, (r) => bk.up(r['Persijilan']) || '(TIADA MAKLUMAT)', {fixed: ['BELUM JPP', 'TERAMPIL'], keepOrder: true}),
+      bk.block('TEMPOH MENUNGGU (BELUM DINILAI, DARI TARIKH MOHON)', belum, bk.tempohHari, {fixed: ['< 30 hari', '30 – 59 hari', '60 – 89 hari', '90 – 179 hari', '180 – 364 hari', '365 hari ke atas'], keepOrder: true}),
+      bk.block('CALON MENGIKUT TAHAP', s05, (r) => /^\d$/.test(r['Tahap']) ? 'Tahap ' + r['Tahap'] : 'Tiada Tahap', {fixed: ['Tahap 0', 'Tahap 1', 'Tahap 2', 'Tahap 3', 'Tahap 4', 'Tahap 5'], keepOrder: true}),
+      [bk.row(K, 'Penilaian – Portfolio', c((r) => r['Kaedah Penilaian'] === 'Portfolio'), n), bk.row(K, 'Penilaian – Amali', c((r) => r['Kaedah Penilaian'] === 'Amali'), n),
+        bk.row(K, 'Persijilan – Mengikut Tahap (MT)', c((r) => /\(MT\)/.test(r['Kaedah Persijilan'])), n),
+        bk.row(K, 'Persijilan – Single Tier (ST)', c((r) => /\(ST\)/.test(r['Kaedah Persijilan'])), n),
+        bk.row(K, 'Persijilan – Micro Credential (MC)', c((r) => /\(MC\)/.test(r['Kaedah Persijilan'])), n)],
+      [bk.row('STATUS BAYARAN', 'Bayaran – Sudah Bayar', sudah, n), bk.row('STATUS BAYARAN', 'Bayaran – Belum Bayar', n - sudah, n)],
+      bk.block('CALON MENGIKUT NEGERI', s05, (r) => r['Negeri'] || 'Tiada Negeri (Kosong)', {last: ['Tiada Negeri (Kosong)']}),
+      bk.trend('TREND TAHUNAN (TARIKH MOHON)', s05),
+      bk.block('10 PROGRAM TERTINGGI', s05, (r) => r['Nama Program'], {top: 10}),
+      bk.block('10 AGENSI / PENYEDIA TERTINGGI', s05, (r) => r['Agensi'] || 'Tiada Agensi (Kosong)', {top: 10}),
+      bk.block('PPL DENGAN BEBAN BELUM DINILAI TERTINGGI', belum, (r) => r['Nama PPL-PPT'] || 'Tiada PPL Ditugaskan (Kosong)', {top: 10}),
+      bk.block('PROGRAM DENGAN BACKLOG BELUM DINILAI TERTINGGI', belum, (r) => r['Nama Program'], {top: 10}),
+    );
+  },
+});
+
+</script>
+<script>
+const fmt = (n) => Number(n).toLocaleString('ms-MY');
+const enc = (s) => encodeURIComponent(String(s));
+document.querySelectorAll('.bk').forEach((el) => {
+  dash.colors.forEach((c, i) => el.style.setProperty('--bk-c' + i, c));
+});
+
+// ---------- KPI ----------
+function kpiRow(el) {
+  const d = dash.data(el.dataset.src);
+  if (d.status !== 'ok') return {d, r: null};
+  return {d, r: d.data.find((x) => x.Blok === 'KPI' && x.Kategori === el.dataset.k)};
+}
+dash.draw('kpi', (el) => {
+  const {d, r} = kpiRow(el);
+  if (d.status !== 'loading') el.classList.remove('dash-skeleton');
+  el.textContent = r ? fmt(r.Bil) : '—';
+});
+dash.draw('kpibar', (el) => {
+  const {r} = kpiRow(el);
+  const w = r ? Math.min(100, parseFloat(r.Peratus) || 0) : 0;
+  el.style.width = w + '%';
+});
+dash.draw('kpinota', (el) => {
+  const {r} = kpiRow(el);
+  el.textContent = r ? r.Nota : '';
+});
+
+// ---------- jadual kedudukan (Bil / % / Perbandingan) ----------
+const seen = new WeakSet();
+const animOK = window.matchMedia && window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
+window.bkGoData = (file, term) => {
+  const t = String(term).replace(/^\(.*\)$/, '');
+  document.querySelectorAll('#cari').forEach((i) => { i.value = t; });
+  dash.setParams({sec: 'data', jadual: file, cari: t || null});
+  dash.setLink('data');
+  document.querySelectorAll('#data').forEach((d) => d.scrollIntoView && d.scrollIntoView({behavior: 'smooth', block: 'start'}));
+};
+const PAL = () => dash.colors;
+
+// ---------- donut ----------
+dash.draw('donut', (el) => {
+  const d = dash.data(el.dataset.src);
+  el.replaceChildren();
+  if (d.status !== 'ok') return;
+  const rows = d.data.filter((x) => x.Blok === el.dataset.blok && x.Bil > 0);
+  if (!rows.length) return;
+  const total = d3.sum(rows, (x) => x.Bil);
+  const S = Math.min(150, Math.max(110, (el.clientWidth || 300) * 0.35)), R = S / 2;
+  const wrap = document.createElement('div'); wrap.className = 'donut-wrap'; el.appendChild(wrap);
+  const svg = d3.select(wrap).append('svg').attr('viewBox', `0 0 ${S} ${S}`).attr('width', S).attr('height', S)
+    .attr('role', 'img').attr('aria-label', 'Carta donut: ' + el.dataset.blok);
+  const g = svg.append('g').attr('transform', `translate(${R},${R})`);
+  const arc = d3.arc().innerRadius(R * 0.6).outerRadius(R - 2).cornerRadius(2).padAngle(0.012);
+  const arcH = d3.arc().innerRadius(R * 0.6).outerRadius(R).cornerRadius(2).padAngle(0.012);
+  const pie = d3.pie().sort(null).value((x) => x.Bil)(rows);
+  const center = g.append('text').attr('class', 'donut-num').attr('text-anchor', 'middle').attr('dy', '0.1em').text(fmt(total));
+  const centerL = g.append('text').attr('class', 'donut-lbl').attr('text-anchor', 'middle').attr('dy', '1.5em').text('jumlah');
+  const legend = document.createElement('ul'); legend.className = 'donut-legend'; wrap.appendChild(legend);
+  const focus = (i) => {
+    paths.attr('d', (p, j) => (j === i ? arcH : arc)(p)).style('opacity', (p, j) => (i == null || j === i ? 1 : 0.35));
+    legend.querySelectorAll('li').forEach((li, j) => li.classList.toggle('dim', i != null && j !== i));
+    if (i == null) { center.text(fmt(total)); centerL.text('jumlah'); }
+    else { center.text(rows[i].Peratus); centerL.text(fmt(rows[i].Bil) + ' rekod'); }
+  };
+  const paths = g.selectAll('path').data(pie).join('path').attr('d', arc).style('fill', (p, i) => PAL()[i % PAL().length])
+    .on('pointerenter', (ev, p) => focus(p.index)).on('pointerleave', () => focus(null));
+  if (animOK && !seen.has(el)) {
+    paths.transition().duration(700).ease(d3.easeCubicOut).attrTween('d', (p) => { const ip = d3.interpolate({startAngle: p.startAngle, endAngle: p.startAngle}, p); return (t) => arc(ip(t)); });
+  }
+  seen.add(el);
+  rows.forEach((x, i) => {
+    const li = document.createElement('li');
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = PAL()[i % PAL().length];
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = x.Kategori;
+    const v = document.createElement('span'); v.className = 'v'; v.textContent = x.Peratus;
+    li.append(sw, nm, v);
+    li.addEventListener('pointerenter', () => focus(i)); li.addEventListener('pointerleave', () => focus(null));
+    legend.appendChild(li);
+  });
+});
+
+// ---------- carta lajur ----------
+dash.draw('colchart', (el) => {
+  const d = dash.data(el.dataset.src);
+  el.replaceChildren();
+  if (d.status !== 'ok') return;
+  const rows = d.data.filter((x) => x.Blok === el.dataset.blok);
+  if (!rows.length) return;
+  const W = el.clientWidth || 360, H = 150, top = 18, bot = 30;
+  const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H).attr('role', 'img').attr('aria-label', 'Carta lajur: ' + el.dataset.blok);
+  const x = d3.scaleBand().domain(rows.map((r) => r.Kategori)).range([4, W - 4]).padding(0.25);
+  const y = d3.scaleLinear().domain([0, d3.max(rows, (r) => r.Bil) || 1]).range([H - bot, top]);
+  const maxV = d3.max(rows, (r) => r.Bil);
+  const tip = tipFor(el);
+  const bars = svg.selectAll('rect.c').data(rows).join('rect').attr('class', 'c').attr('x', (r) => x(r.Kategori)).attr('width', x.bandwidth()).attr('rx', 3)
+    .style('fill', (r) => r.Bil === maxV && maxV > 0 ? 'var(--acc)' : 'color-mix(in srgb, var(--acc) 45%, transparent)')
+    .on('pointermove', (ev, r) => placeTip(el, tip, ev, `${r.Kategori}: ${fmt(r.Bil)} (${r.Peratus})`))
+    .on('pointerleave', () => { tip.hidden = true; });
+  if (animOK && !seen.has(el)) bars.attr('y', H - bot).attr('height', 0).transition().duration(650).ease(d3.easeCubicOut).attr('y', (r) => y(r.Bil)).attr('height', (r) => H - bot - y(r.Bil));
+  else bars.attr('y', (r) => y(r.Bil)).attr('height', (r) => H - bot - y(r.Bil));
+  seen.add(el);
+  svg.selectAll('text.v').data(rows).join('text').attr('class', 'val').attr('text-anchor', 'middle')
+    .attr('x', (r) => x(r.Kategori) + x.bandwidth() / 2).attr('y', (r) => y(r.Bil) - 4).text((r) => r.Bil ? fmt(r.Bil) : '');
+  const step = Math.ceil(rows.length / Math.max(1, Math.floor(W / 56)));
+  svg.selectAll('text.l').data(rows).join('text').attr('class', 'tick').attr('text-anchor', 'middle')
+    .attr('x', (r) => x(r.Kategori) + x.bandwidth() / 2).attr('y', H - bot + 14)
+    .text((r, i) => (i % step ? '' : String(r.Kategori).replace('Tahap ', 'T').replace(' tahun', 't').replace(' hari', 'h').replace(' ke atas', '+')));
+});
+dash.draw('rk', (tb) => {
+  const d = dash.data(tb.dataset.src);
+  const extra = tb.dataset.extra ? tb.dataset.extra.split(',') : [];
+  const cols = 4 + extra.length;
+  tb.replaceChildren();
+  const msg = (t) => { const tr = tb.insertRow(); const td = tr.insertCell(); td.colSpan = cols; td.className = 'muted'; td.textContent = t; };
+  if (d.status === 'loading') return msg('Memuatkan…');
+  if (d.status !== 'ok') return msg(d.status === 'error' ? 'Data gagal dimuatkan.' : '—');
+  const rows = d.data.filter((x) => x.Blok === tb.dataset.blok);
+  if (!rows.length) return msg('Tiada rekod.');
+  const max = Math.max(1, ...rows.map((x) => x.Bil));
+  const file = tb.dataset.click;
+  rows.forEach((x, i) => {
+    const tr = tb.insertRow(); tr.setAttribute('data-key', enc(x.Blok) + ',' + enc(x.Kategori));
+    if (i === 0 && x.Bil > 0) tr.className = 'top';
+    if (file && x.Bil > 0) {
+      tr.classList.add('clk'); tr.tabIndex = 0;
+      tr.title = 'Lihat rekod: ' + x.Kategori;
+      const go = () => bkGoData(file, x.Kategori);
+      tr.addEventListener('click', go);
+      tr.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') go(); });
+    }
+    const a = tr.insertCell(); a.textContent = x.Kategori;
+    const b = tr.insertCell(); b.className = 'num'; b.textContent = fmt(x.Bil);
+    const c = tr.insertCell(); c.className = 'num'; c.textContent = x.Peratus;
+    extra.forEach((f) => { const t = tr.insertCell(); t.className = 'num ' + (f === 'Selesai' ? 'ok' : f === 'Belum Selesai' ? 'warn' : ''); t.textContent = x[f] == null ? '' : fmt(x[f]); if (!x[f]) t.classList.add('zero'); });
+    const e = tr.insertCell(); e.className = 'barcell';
+    if (x.Bil > 0) {
+      const bar = document.createElement('div'); bar.className = 'bar';
+      const w = (x.Bil / max * 100) + '%';
+      if (animOK && !seen.has(tb)) { bar.style.width = '0%'; requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = w; })); }
+      else bar.style.width = w;
+      e.appendChild(bar);
+    }
+  });
+  seen.add(tb);
+});
+
+// ---------- jadual matriks ----------
+dash.draw('mx', (tb) => {
+  const d = dash.data(tb.dataset.src);
+  const table = tb.closest('table');
+  const fields = [...table.querySelectorAll('thead th')].map((th) => th.getAttribute('data-field'));
+  tb.replaceChildren();
+  const msg = (t) => { const tr = tb.insertRow(); const td = tr.insertCell(); td.colSpan = fields.length; td.className = 'muted'; td.textContent = t; };
+  if (d.status === 'loading') return msg('Memuatkan…');
+  if (d.status !== 'ok') return msg(d.status === 'error' ? 'Data gagal dimuatkan.' : '—');
+  d.data.forEach((x) => {
+    const tr = tb.insertRow(); tr.setAttribute('data-key', enc(x[fields[0]]));
+    if (x[fields[0]] === 'JUMLAH') tr.className = 'total';
+    if (/subset/i.test(String(x[fields[0]]))) tr.className = 'subset';
+    fields.forEach((f, i) => {
+      const td = tr.insertCell(); const v = x[f];
+      td.textContent = typeof v === 'number' ? fmt(v) : (v == null ? '' : v);
+      if (i > 0 && f !== 'Negeri') td.className = 'num';
+      if (typeof v === 'number' && v === 0) td.classList.add('zero');
+    });
+  });
+});
+
+// ---------- 02: perhatian ----------
+dash.draw('perhatian02', (ul) => {
+  const neg = dash.data('d02_negeri'), k = dash.data('d02');
+  ul.replaceChildren();
+  if (neg.status !== 'ok' || k.status !== 'ok') { const li = document.createElement('li'); li.textContent = '—'; ul.appendChild(li); return; }
+  const top = neg.data.filter((r) => r.Negeri !== 'JUMLAH').sort((a, b) => b['Belum Terampil'] - a['Belum Terampil'])[0];
+  const g = (t) => k.data.find((x) => x.Blok === 'KPI' && x.Kategori === t) || {Bil: 0, Peratus: '0.0%'};
+  const items = [
+    ['KRITIKAL', top ? `${top.Negeri}: ${fmt(top['Belum Terampil'])} calon belum terampil — tertinggi` : '—'],
+    ['TINGGI', `${fmt(g('CALON TARIK DIRI').Bil)} calon tarik diri (${g('CALON TARIK DIRI').Peratus})`],
+    ['SEDERHANA', `${fmt(g('CALON TIDAK MEMBANGUNKAN PORTFOLIO').Bil)} calon tidak membangunkan portfolio`],
+    ['PANTAU', `${fmt(g('TIDAK DAPAT DIHUBUNGI & MELEBIHI TEMPOH KAUNSELING').Bil)} calon tidak dapat dihubungi & melebihi tempoh kaunseling`],
+  ];
+  items.forEach(([lvl, t]) => {
+    const li = document.createElement('li');
+    const b = document.createElement('span'); b.className = 'lvl lvl-' + lvl.toLowerCase(); b.textContent = lvl;
+    const s = document.createElement('span'); s.textContent = t;
+    li.append(b, s); ul.appendChild(li);
+  });
+});
+
+// ---------- 04: rekod dikemas kini ----------
+dash.draw('upd04', (tb) => {
+  const d = dash.data('s04');
+  tb.replaceChildren();
+  const msg = (t) => { const tr = tb.insertRow(); const td = tr.insertCell(); td.colSpan = 5; td.className = 'muted'; td.textContent = t; };
+  if (d.status !== 'ok') return msg(d.status === 'loading' ? 'Memuatkan…' : 'Data gagal dimuatkan.');
+  const rows = d.data.filter((r) => r['Updated']);
+  if (!rows.length) return msg('Tiada rekod dikemas kini.');
+  rows.forEach((r) => {
+    const tr = tb.insertRow(); tr.setAttribute('data-key', enc(r['Bil']));
+    ['Bil', 'Nama Pemohon', 'ID PPT', 'Updated', 'Status PP'].forEach((f) => { const td = tr.insertCell(); td.textContent = r[f] || ''; });
+  });
+});
+
+// ---------- RINGKASAN ----------
+function num(el, id, field, kod) {
+  const d = dash.data(id);
+  if (d.status !== 'loading') el.classList.remove('dash-skeleton');
+  if (d.status !== 'ok') { el.textContent = '—'; return; }
+  if (field == null) { el.textContent = fmt(d.data); return; }
+  const r = d.data.find((x) => x.Kod === kod);
+  el.textContent = r ? fmt(r[field]) : '—';
+}
+dash.draw('jumlah', (el) => num(el, 'jumlah_backlog'));
+dash.draw('fakta', (el) => {
+  const d = dash.data('fakta_utama');
+  if (d.status !== 'loading') el.classList.remove('dash-skeleton');
+  const x = d.status === 'ok' ? d.data.find((y) => y.Fakta === el.dataset.k) : null;
+  const f = el.dataset.f;
+  el.textContent = x ? (f === 'Bil' ? fmt(x.Bil) : f === 'Asas' ? x.Asas : x.Peratus) : (f === 'Asas' ? '' : '—');
+});
+dash.draw('unik', (el) => {
+  const d = dash.data('id_unik');
+  if (d.status !== 'loading') el.classList.remove('dash-skeleton');
+  const r = d.status === 'ok' ? d.data.find((x) => x.Perkara === el.dataset.f) : null;
+  el.textContent = r ? fmt(r.Bil) : '—';
+});
+dash.draw('pk', (el) => num(el, 'peringkat', el.dataset.f, el.dataset.kod));
+dash.draw('terbesar', (el) => {
+  const d = dash.data('peringkat');
+  el.replaceChildren();
+  if (d.status !== 'ok') { el.textContent = '—'; return; }
+  const top = d.data.filter((r) => r.Kod !== '04B').sort((a, b) => b.Jumlah - a.Jumlah)[0];
+  if (!top || !top.Jumlah) { el.textContent = '—'; return; }
+  const n = document.createElement('span');
+  n.setAttribute('data-source', 'peringkat'); n.setAttribute('data-field', 'Jumlah'); n.setAttribute('data-where', 'Kod=' + top.Kod);
+  n.textContent = fmt(top.Jumlah);
+  el.append(document.createTextNode(top.Peringkat + ' ('), n, document.createTextNode(' rekod)'));
+});
+
+function tipFor(el) { const t = document.createElement('div'); t.className = 'bk-tip'; t.hidden = true; el.appendChild(t); return t; }
+function placeTip(el, tip, ev, text) {
+  tip.textContent = text; tip.hidden = false;
+  const b = el.getBoundingClientRect();
+  let x = ev.clientX - b.left + 12; const y = ev.clientY - b.top + 12;
+  const w = tip.offsetWidth; if (x + w > b.width) x = Math.max(0, ev.clientX - b.left - w - 12);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+function stack(el, id, labelKey, max) {
+  const d = dash.data(id);
+  el.replaceChildren();
+  if (d.status !== 'ok') { const p = document.createElement('p'); p.className = 'muted'; p.textContent = d.status === 'loading' ? 'Memuatkan…' : 'Data gagal dimuatkan.'; el.appendChild(p); return; }
+  const rows = d.data.slice(0, max);
+  const keys = ['01', '02', '03', '04', '05'], cols = keys.map((k, i) => dash.colors[i]);
+  const W = el.clientWidth || 400, rowH = 24;
+  const svg = d3.select(el).append('svg').attr('role', 'img').attr('aria-label', 'Carta bar bertindan: rekod mengikut ' + labelKey + ' dan peringkat');
+  const short = (s) => { s = String(s).replace('WILAYAH PERSEKUTUAN', 'WP'); return s.length > 26 ? s.slice(0, 25) + '…' : s; };
+  const labels = svg.append('g').selectAll('text').data(rows).join('text').text((r) => short(r[labelKey]));
+  const lw = Math.min(W * 0.4, (d3.max(labels.nodes(), (n) => n.getComputedTextLength()) || 40) + 8);
+  const x = d3.scaleLinear().domain([0, d3.max(rows, (r) => r.Jumlah) || 1]).range([0, Math.max(10, W - lw - 44)]);
+  const H = rows.length * rowH + 4;
+  svg.attr('viewBox', `0 0 ${W} ${H}`).attr('height', H);
+  labels.attr('x', lw - 8).attr('y', (r, i) => i * rowH + rowH / 2).attr('dy', '0.35em').attr('text-anchor', 'end');
+  const tip = tipFor(el);
+  rows.forEach((r, i) => {
+    let acc = 0;
+    keys.forEach((k, ki) => {
+      const v = r[k] || 0; if (!v) return;
+      svg.append('rect').attr('x', lw + x(acc)).attr('y', i * rowH + 4).attr('height', rowH - 8).attr('width', Math.max(1, x(v))).style('fill', cols[ki])
+        .on('pointermove', (ev) => placeTip(el, tip, ev, `${short(r[labelKey])} · ${k}: ${fmt(v)} (jumlah ${fmt(r.Jumlah)})`))
+        .on('pointerleave', () => { tip.hidden = true; });
+      acc += v;
+    });
+    svg.append('text').attr('class', 'val').attr('x', lw + x(r.Jumlah) + 6).attr('y', i * rowH + rowH / 2).attr('dy', '0.35em').text(fmt(r.Jumlah));
+  });
+}
+dash.draw('c-negeri', (el) => stack(el, 'ikut_negeri', 'Negeri', 20));
+dash.draw('c-tahun', (el) => stack(el, 'ikut_tahun', 'Tahun', 30));
+
+// ---------- DATA ASAL ----------
+const TABLE_COLS = {
+  '01': ['s01', ['Bil', 'Tarikh Mohon', 'Negeri', 'Saluran Permohonan', 'Flow Permohonan', 'ID PPT', 'Nama Pemohon', 'Nama Program', 'Tahap', 'Status PP', 'Status PP PPT', 'Status PPL PPT', 'Nama PP-PPT']],
+  '02': ['s02', ['Bil', 'Tarikh Mohon', 'Negeri', 'Saluran Permohonan', 'Updated', 'ID PPT', 'Nama Pemohon', 'Nama Program', 'Tahap', 'Status PP PPT', 'Catatan PP', 'Nama PP-PPT', 'Pegawai Bertugas']],
+  '03': ['s03', ['Bil', 'Tarikh Mohon', 'Negeri', 'Saluran Permohonan', 'ID PPT', 'Nama Pemohon', 'Nama Program', 'Tahap', 'Status PP', 'Status PPL PPT', 'Persijilan', 'Nama PP-PPT', 'Nama PPL-PPT']],
+  '04': ['s04', ['Bil', 'Tarikh Mohon', 'Negeri', 'Saluran Permohonan', 'ID PPT', 'Nama Pemohon', 'Nama Program', 'Tahap', 'Status Bayaran', 'Status PP', 'Status PP PPT', 'Nama PP-PPT']],
+  '04B': ['s04b', ['Bil', 'Tarikh Mohon', 'Negeri', 'Saluran Permohonan', 'ID PPT', 'Nama Pemohon', 'Nama Program', 'Tahap', 'Status PP', 'Status PP PPT', 'Nama PP-PPT']],
+  '05': ['s05', ['Bil', 'Tarikh Mohon', 'Negeri', 'Saluran Permohonan', 'ID PPT', 'Nama Pemohon', 'Nama Program', 'Kod Program', 'Tahap', 'Kaedah Penilaian', 'Status Bayaran', 'Status PP PPT', 'Status PPL PPT', 'Persijilan']],
+};
+const LIMIT = 300;
+function filtered(id) {
+  const d = dash.data(id), q = (dash.params().cari || '').toLowerCase();
+  if (d.status !== 'ok') return {d, rows: []};
+  return {d, rows: d.data.filter((r) => !q || Object.values(r).some((v) => String(v || '').toLowerCase().includes(q)))};
+}
+Object.entries(TABLE_COLS).forEach(([k, [id, cols]]) => {
+  dash.draw('t' + k, (tb) => {
+    const {d, rows} = filtered(id);
+    tb.replaceChildren();
+    const msg = (t) => { const tr = tb.insertRow(); const td = tr.insertCell(); td.colSpan = cols.length; td.className = 'muted'; td.textContent = t; };
+    if (d.status !== 'ok') return msg(d.status === 'loading' ? 'Memuatkan…' : 'Data gagal dimuatkan.');
+    if (!rows.length) return msg('Tiada rekod bagi carian ini.');
+    rows.slice(0, LIMIT).forEach((r) => {
+      const tr = tb.insertRow(); tr.setAttribute('data-key', enc(r['Bil']));
+      cols.forEach((c) => { const td = tr.insertCell(); td.textContent = r[c] || ''; });
+    });
+  });
+});
+dash.draw('kiraan-jadual', (el) => {
+  const [id] = TABLE_COLS[dash.params().jadual || '02'] || TABLE_COLS['02'];
+  const {d, rows} = filtered(id);
+  if (d.status !== 'ok') { el.textContent = '—'; return; }
+  el.textContent = rows.length > LIMIT ? `Memaparkan ${fmt(LIMIT)} daripada ${fmt(rows.length)} rekod — perhalusi carian atau buka Google Sheet untuk semua.` : `${fmt(rows.length)} rekod`;
+});
+
+// ---------- navigasi ----------
+document.querySelectorAll('[data-goto]').forEach((c) => {
+  const go = () => { dash.setParams({sec: c.dataset.goto}); dash.setLink(c.dataset.goto); };
+  c.addEventListener('click', go); c.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') go(); });
+});
+document.querySelectorAll('#kosong-cari').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('#cari').forEach((i) => { i.value = ''; }); dash.setParams({cari: null});
+}));
+document.querySelectorAll('.bk-sec-tab').forEach((b) => b.addEventListener('click', () => { dash.setParams({sec: b.dataset.sec}); dash.setLink(b.dataset.sec); }));
+document.querySelectorAll('.bk-jt').forEach((b) => b.addEventListener('click', () => dash.setParams({jadual: b.dataset.jadual})));
+document.querySelectorAll('#cari').forEach((inp) => {
+  let t; inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => dash.setParams({cari: inp.value.trim() || null}), 250); });
+});
+const SECS = ['ringkasan', 'f01', 'f02', 'f03', 'f04', 'f04b', 'f05', 'data'];
+if (SECS.includes((location.hash || '').slice(1))) dash.setParams({sec: location.hash.slice(1)});
+dash.onData(() => {
+  const p = dash.params();
+  const sec = SECS.includes(p.sec) ? p.sec : 'ringkasan';
+  document.querySelectorAll('.bk-sec-tab').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sec === sec)));
+  document.querySelectorAll('[data-sec-panel]').forEach((s) => { s.hidden = s.dataset.secPanel !== sec; });
+  const j = p.jadual || '02';
+  document.querySelectorAll('.bk-jt').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.jadual === j)));
+  document.querySelectorAll('[data-tab-panel]').forEach((s) => { s.hidden = s.dataset.tabPanel !== j; });
+});
+window.addEventListener('beforeprint', () => document.querySelectorAll('[data-sec-panel]').forEach((s) => { s.hidden = s.dataset.secPanel === 'data'; }));
+window.addEventListener('afterprint', () => { const sec = dash.params().sec || 'ringkasan'; document.querySelectorAll('[data-sec-panel]').forEach((s) => { s.hidden = s.dataset.secPanel !== sec; }); });
+
+</script>
+</div>
+</body>
+</html>
