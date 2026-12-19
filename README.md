@@ -4,6 +4,8 @@ Dashboard live yang membaca data terus daripada Google Sheet. Ia dihoskan di Git
 
 ## Cara ia berfungsi
 
+- Data asal ialah fail **01–05** dalam folder Drive *Backlogs 2026 - MySPIKE V1*. Fail peribadi `_SUMBER LIVE (PERIBADI)` menarik data itu secara live (IMPORTRANGE) dan membuang lajur sensitif; Google Sheet *Tanpa Data Sensitif* pula menarik hasilnya. Tiada salinan manual atau jadual sync lagi — edit data terus dalam fail 01–05.
+
 - `index.html` ialah satu fail sahaja yang mengandungi rupa, carta dan kiraan.
 - Setiap kali halaman dibuka (atau butang **Muat semula data** ditekan), pelayar membaca 6 tab Google Sheet sebagai CSV:
   `01 USER TEST V1`, `02 BELUM TERAMPIL`, `03 TERAMPIL MOHON PPL`, `04 PP BELUM NILAI`, `04B PP TERIMA TUGASAN`, `05 SAH BAYAR`.
@@ -26,13 +28,13 @@ Ini bermakna sesiapa yang ada pautan Sheet atau dashboard boleh membaca isi tab 
 
 | Mahu ubah | Di mana |
 |---|---|
-| Data / rekod | Edit terus dalam Google Sheet. Dashboard berubah bila dibuka semula. |
+| Data / rekod | Edit terus dalam fail 01–05 di Drive. Sheet dan dashboard ikut berubah dalam beberapa minit. |
 | Tajuk, teks, kad, susun atur | `index.html` → bahagian HTML (selepas `<div class="gh-wrap">`) |
 | Kiraan (KPI, blok, peratus) | `index.html` → `dash.calc('...')` dalam `<script>` pertama selepas HTML |
 | Rupa carta / jadual | `index.html` → `dash.draw('...')` |
 | Warna, fon, mod gelap | `index.html` → `<style>` di bahagian atas (`:root{...}`) |
 | Sheet atau tab lain | `index.html` → `window.CONFIG` (`sheetId`, `gid` setiap tab) |
-| Muat semula automatik | `CONFIG.autoRefreshMinutes` (contoh `15`) |
+| Muat semula automatik | `CONFIG.autoRefreshMinutes` (kini `5`) |
 
 Untuk edit di GitHub: buka `index.html` → ikon pensel ✏️ → ubah → **Commit changes**. Laman akan dikemas kini dalam 1–2 minit.
 
