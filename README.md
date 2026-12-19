@@ -4,17 +4,17 @@ Dashboard live yang membaca data terus daripada Google Sheet. Ia dihoskan di Git
 
 ## Cara ia berfungsi
 
-- Data asal ialah fail **01–05** dalam folder Drive *Backlogs 2026 - MySPIKE V1*. Fail peribadi `_SUMBER LIVE (PERIBADI)` menarik data itu secara live (IMPORTRANGE) dan membuang lajur sensitif; Google Sheet *Tanpa Data Sensitif* pula menarik hasilnya. Tiada salinan manual atau jadual sync lagi — edit data terus dalam fail 01–05.
-
-- `index.html` ialah satu fail sahaja yang mengandungi rupa, carta dan kiraan.
-- Setiap kali halaman dibuka (atau butang **Muat semula data** ditekan), pelayar membaca 6 tab Google Sheet sebagai CSV:
-  `01 USER TEST V1`, `02 BELUM TERAMPIL`, `03 TERAMPIL MOHON PPL`, `04 PP BELUM NILAI`, `04B PP TERIMA TUGASAN`, `05 SAH BAYAR`.
+- Data dibaca **terus** daripada fail **01–05** dalam folder Drive *Backlogs 2026 - MySPIKE V1*, melalui satu web app Google Apps Script (`CONFIG.apiUrl` dalam `index.html`).
+- Skrip itu membuang No. KP, emel, telefon, username dan password sebelum data dihantar ke pelayar. Data paling lewat 1 minit berbanding fail sumber.
+- `index.html` ialah satu fail sahaja yang mengandungi rupa, carta dan kiraan. Ia memuat semula data setiap kali dibuka, setiap 5 minit, atau bila **Muat semula data** ditekan.
 - Carta dilukis dengan [d3](https://d3js.org) yang dimuat daripada cdn.jsdelivr.net.
+- Kod Apps Script **tidak** disimpan dalam repo ini kerana ia mengandungi ID fail sumber.
 
 ## Syarat penting
 
-Google Sheet mesti dikongsi sebagai **Anyone with the link → Viewer**.
-Ini bermakna sesiapa yang ada pautan Sheet atau dashboard boleh membaca isi tab tersebut, termasuk nama pemohon. Pastikan tiada No. KP, emel, telefon atau data sensitif lain dalam Sheet ini.
+- Web app Apps Script mesti di-deploy dengan *Execute as: Me* dan *Who has access: Anyone*.
+- Jika tajuk lajur dalam fail 01–05 ditukar nama, lajur itu akan kosong di dashboard sehingga skrip dikemas kini.
+- Selepas mengubah skrip, buat **Deploy → Manage deployments → Edit → New version** supaya URL kekal sama.
 
 ## Pasang di GitHub Pages (sekali sahaja)
 
@@ -33,13 +33,13 @@ Ini bermakna sesiapa yang ada pautan Sheet atau dashboard boleh membaca isi tab 
 | Kiraan (KPI, blok, peratus) | `index.html` → `dash.calc('...')` dalam `<script>` pertama selepas HTML |
 | Rupa carta / jadual | `index.html` → `dash.draw('...')` |
 | Warna, fon, mod gelap | `index.html` → `<style>` di bahagian atas (`:root{...}`) |
-| Sheet atau tab lain | `index.html` → `window.CONFIG` (`sheetId`, `gid` setiap tab) |
+| Fail / tab sumber, lajur yang dibuang | Apps Script (`SOURCES`, `OUT`) |
 | Muat semula automatik | `CONFIG.autoRefreshMinutes` (kini `5`) |
 
 Untuk edit di GitHub: buka `index.html` → ikon pensel ✏️ → ubah → **Commit changes**. Laman akan dikemas kini dalam 1–2 minit.
 
 ## Jika data tidak keluar
 
-- Mesej merah di atas dashboard → semak perkongsian Sheet (Anyone with the link – Viewer).
-- Nama tab atau tajuk lajur ditukar dalam Sheet → kemas kini `CONFIG.sources` atau nama lajur dalam kod.
+- Mesej merah di atas dashboard → buka URL Apps Script dengan `?tab=s01` dan semak ralat; pastikan deployment masih *Anyone*.
+- Nama tab atau tajuk lajur ditukar dalam fail 01–05 → kemas kini `SOURCES` / `OUT` dalam Apps Script.
 - Tekan F12 → *Console* untuk lihat ralat.
