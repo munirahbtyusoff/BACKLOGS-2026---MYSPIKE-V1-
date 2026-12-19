@@ -49,6 +49,9 @@ svg text{fill:currentColor}
    Untuk tukar sumber data, edit CONFIG di bawah sahaja.
    ============================================================ */
 window.CONFIG = {
+  // URL web app Apps Script yang membaca TERUS fail 01–05 (tanpa data sensitif).
+  // Jika diisi, dashboard hanya guna URL ini dan tidak membaca sheetId di bawah.
+  apiUrl: '',
   // ID Google Sheet (bahagian antara /d/ dan /edit dalam pautan Sheet)
   sheetId: '1kuJEO5FoP-ToIU4ebRGhNQHriSVX_q6ePpyewbIj9PU',
   // Setiap set data = satu tab. gid = nombor selepas #gid= dalam pautan tab.
@@ -79,14 +82,14 @@ window.dash = (() => {
   const colors = ['#2563eb', '#0d9488', '#d97706', '#db2777', '#7c3aed', '#65a30d', '#dc2626', '#0891b2'];
 
   const sheetUrl = (s) => `https://docs.google.com/spreadsheets/d/${C.sheetId}/edit#gid=${s.gid}`;
-  const urls = (s) => [
+  const urls = (s, id) => C.apiUrl ? [`${C.apiUrl}?tab=${id}`] : [
     `https://docs.google.com/spreadsheets/d/${C.sheetId}/export?format=csv&gid=${s.gid}`,
     `https://docs.google.com/spreadsheets/d/${C.sheetId}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(s.tab)}`,
   ];
 
-  async function fetchCsv(s) {
+  async function fetchCsv(s, id) {
     let lastErr;
-    for (const u of urls(s)) {
+    for (const u of urls(s, id)) {
       try {
         const r = await fetch(u, {cache: 'no-store'});
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -105,7 +108,7 @@ window.dash = (() => {
     src[id] = prev && prev.status === 'ok' ? Object.assign({}, prev, {refreshing: true}) : {status: 'loading', data: []};
     bump();
     try {
-      const text = await fetchCsv(s);
+      const text = await fetchCsv(s, id);
       const values = d3.csvParseRows(text).slice(0, C.maxRows).map((r) => r.slice(0, C.maxCols));
       while (values.length && values[0].length && values[0][values[0].length - 1] === '') values[0].pop();
       const out = loaders[id] ? loaders[id].fn({answer: {values}}) : {columns: values[0], rows: values.slice(1)};
